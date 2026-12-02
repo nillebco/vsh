@@ -34,9 +34,11 @@ case "$mode" in
   infra)
     unset GH_TOKEN
     if [ -n "${GCP_BROKER_URL:-}" ] && [ -n "${GCP_BROKER_TOKEN:-}" ]; then
+      claude mcp remove --scope user gcp >/dev/null 2>&1 || true   # a persisted home keeps the last session's
       claude mcp add --scope user --transport http gcp "$GCP_BROKER_URL" \
         --header "Authorization: Bearer $GCP_BROKER_TOKEN" >/dev/null 2>&1 \
         || echo "vnil: could not register the gcp broker with claude" >&2
+      sed -i '/^\[mcp_servers\.gcp\]$/,/^bearer_token_env_var/d' "$cfg"
       printf '\n[mcp_servers.gcp]\nurl = "%s"\nbearer_token_env_var = "GCP_BROKER_TOKEN"\n' "$GCP_BROKER_URL" >> "$cfg"
       echo "vnil: Google Cloud through the gcp broker ($GCP_BROKER_URL)" >&2
     else
