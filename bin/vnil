@@ -97,8 +97,10 @@ def setup(email: str, tenant: str | None, projects: list[str], regions: list[str
     config_dir = HOME / ".config" / f"gcloud-{tenant}"
     config_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     env = gcloud_env(config_dir)
-    listed = subprocess.run(["gcloud", "auth", "list", "--format=value(account)"], env=env, capture_output=True, text=True)
-    if email not in listed.stdout.split():
+    # Listed is not enough: a Workspace may demand reauth. Can it mint a token right now?
+    minted = subprocess.run(["gcloud", "auth", "print-access-token", f"--account={email}"], env=env,
+                            capture_output=True, text=True)
+    if minted.returncode != 0:
         say(f"signing {email} in, in its own gcloud config ({config_dir}); your usual gcloud setup is untouched")
         if subprocess.call(["gcloud", "auth", "login", email], env=env) != 0:
             die("gcloud login failed")
