@@ -1,0 +1,359 @@
+#!/usr/bin/env python3
+"""vnil — varda sessions in two boxes: dev (PyPI + GitHub, no cloud) and infra (Google Cloud
+through gcp-broker, no internet). Runs from the installed copy (~/.local/share/<NAME>), never
+from a checkout a box can write.
+
+  vnil setup EMAIL [--tenant NAME] [--projects a,b] [--regions r1,r2] [--default]
+  vnil dev   [--agent claude|codex|sh] ["task"]
+  vnil infra [--tenant NAME] [--agent claude|codex|sh] ["task"]
+  vnil image                       build the box image and load it into msb
+  vnil doctor                      check the host side
+  vnil "task"                      = the profile's DEFAULT_MODE
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+SHARE = Path(__file__).resolve().parent.parent
+HOME = Path.home()
+MODEL_HOSTS = ["api.anthropic.com", "platform.claude.com", "api.openai.com", "auth.openai.com", "chatgpt.com"]
+DEV_HOSTS = [
+    "pypi.org", "files.pythonhosted.org",
+    "github.com", "api.github.com", "codeload.github.com", "objects.githubusercontent.com",
+    "raw.githubusercontent.com", "release-assets.githubusercontent.com",
+]
+GENERIC_DOMAINS = {"gmail.com", "googlemail.com"}
+
+
+def load_profile() -> dict[str, str]:
+    profile = {}
+    for line in (SHARE / "profile.env").read_text().splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            key, value = line.split("=", 1)
+            profile[key.strip()] = value.strip()
+    return profile
+
+
+P = load_profile()
+NAME = P.get("NAME", "vnil")
+CONF = HOME / ".config" / NAME
+VARDA_CONFIG = Path(os.environ.get("VARDA_CONFIG", HOME / ".varda" / "config.toml"))
+BROKER_HOME = Path(os.environ.get("GCP_BROKER_HOME", HOME / ".config" / "gcp-broker"))
+
+
+def say(msg: str) -> None:
+    print(f"{NAME}: {msg}", file=sys.stderr)
+
+
+def die(msg: str, code: int = 1) -> None:
+    say(msg)
+    sys.exit(code)
+
+
+def read_state() -> dict:
+    path = CONF / "state.json"
+    return json.loads(path.read_text()) if path.exists() else {"default_tenant": None, "repos": {}}
+
+
+def write_state(state: dict) -> None:
+    CONF.mkdir(parents=True, exist_ok=True, mode=0o700)
+    (CONF / "state.json").write_text(json.dumps(state, indent=2) + "\n")
+
+
+def repo_root() -> Path:
+    out = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    return Path(out.stdout.strip() if out.returncode == 0 else os.getcwd()).resolve()
+
+
+# ---------------------------------------------------------------- setup
+
+
+def tenant_name(email: str) -> str:
+    local, _, domain = email.partition("@")
+    base = local if domain in GENERIC_DOMAINS else domain.split(".")[0]
+    return re.sub(r"[^a-z0-9-]+", "-", base.lower()).strip("-")
+
+
+def gcloud_env(config_dir: Path) -> dict:
+    return os.environ | {"CLOUDSDK_CONFIG": str(config_dir)}
+
+
+def setup(email: str, tenant: str | None, projects: list[str], regions: list[str], make_default: bool) -> None:
+    if "@" not in email:
+        die("setup takes the gcloud account email, e.g. you@company.com")
+    tenant = tenant or tenant_name(email)
+    config_dir = HOME / ".config" / f"gcloud-{tenant}"
+    config_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    env = gcloud_env(config_dir)
+    listed = subprocess.run(["gcloud", "auth", "list", "--format=value(account)"], env=env, capture_output=True, text=True)
+    if email not in listed.stdout.split():
+        say(f"signing {email} in, in its own gcloud config ({config_dir}); your usual gcloud setup is untouched")
+        if subprocess.call(["gcloud", "auth", "login", email], env=env) != 0:
+            die("gcloud login failed")
+    if not projects:
+        out = subprocess.run(["gcloud", "projects", "list", f"--account={email}", "--format=value(projectId)",
+                              "--sort-by=projectId"], env=env, capture_output=True, text=True)
+        projects = out.stdout.split()
+        if not projects:
+            die(f"{email} sees no projects; pass --projects")
+        if len(projects) > 1:
+            say(f"{email} sees {len(projects)} projects; all are allowed for tenant {tenant}. "
+                f"Narrow with --projects a,b")
+    subprocess.call(["gcloud", "config", "set", "project", projects[0]], env=env, stderr=subprocess.DEVNULL)
+    tenants = BROKER_HOME / "tenants"
+    tenants.mkdir(parents=True, exist_ok=True, mode=0o700)
+    (tenants / f"{tenant}.yaml").write_text(
+        f"# written by `{NAME} setup {email}`\n"
+        f"account: {email}\n"
+        f"config_dir: {config_dir}\n"
+        f"projects: [{', '.join(projects)}]\n"
+        f"default_project: {projects[0]}\n"
+        f"regions: [{', '.join(regions)}]\n"
+    )
+    say(f"tenant {tenant}: {email}, projects {', '.join(projects)} -> {tenants / (tenant + '.yaml')}")
+    state = read_state()
+    if make_default or not state.get("default_tenant"):
+        state["default_tenant"] = tenant
+        say(f"default tenant for `{NAME} infra`: {tenant}")
+    write_state(state)
+    render()
+
+
+# ---------------------------------------------------------------- varda fragment
+
+
+def git_identity() -> tuple[str, str]:
+    def cfg(key: str) -> str:
+        return subprocess.run(["git", "config", "--global", key], capture_output=True, text=True).stdout.strip()
+    return P.get("GIT_NAME") or cfg("user.name"), P.get("GIT_EMAIL") or cfg("user.email")
+
+
+def mounts() -> list[str]:
+    out = [f"{SHARE / 'box'}:/opt/vnil:ro"]
+    for spec in P.get("MOUNTS", "").split():
+        host, _, rest = spec.partition(":")
+        out.append(f"{Path(host).expanduser()}:{rest}")
+    return out
+
+
+def toml_str(value: str) -> str:
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def render() -> Path:
+    text = (SHARE / "varda" / "template.toml").read_text()
+    extra = SHARE / "varda" / "extra.toml"
+    if extra.exists():
+        text += "\n# ---------------------------------------------------------------- profile extras\n\n" + extra.read_text()
+    name, email = git_identity()
+    values = {
+        "NAME": NAME,
+        "IMAGE": P.get("IMAGE", "vnil-agents:latest"),
+        "HOME": str(HOME),
+        "DEV_MOUNTS": json.dumps(mounts()),
+        "INFRA_MOUNTS": json.dumps(mounts()),
+        "DEV_EGRESS": json.dumps(DEV_HOSTS + MODEL_HOSTS + P.get("DEV_EGRESS", "").split()),
+        "INFRA_EGRESS": json.dumps(["host"] + MODEL_HOSTS + P.get("INFRA_EGRESS", "").split()),
+        "GIT_NAME": toml_str(name),
+        "GIT_EMAIL": toml_str(email),
+        # single-quoted TOML strings: a command must not contain a quote
+        "GITHUB_TOKEN_CMD": (P.get("GITHUB_TOKEN_CMD") or "true").replace("'", ""),
+        "CLAUDE_TOKEN_CMD": (P.get("CLAUDE_TOKEN_CMD") or "true").replace("'", ""),
+    }
+    for key, value in values.items():
+        text = text.replace(f"@{key}@", value)
+    leftover = re.findall(r"@[A-Z_]+@", text)
+    if leftover:
+        die(f"template has unknown placeholders: {', '.join(sorted(set(leftover)))}")
+    CONF.mkdir(parents=True, exist_ok=True, mode=0o700)
+    target = CONF / "varda.toml"
+    target.write_text(text)
+    ensure_include(target)
+    say(f"varda sandboxes {NAME}-dev / {NAME}-infra -> {target}")
+    return target
+
+
+def ensure_include(fragment: Path) -> None:
+    if not VARDA_CONFIG.exists():
+        die(f"no varda config at {VARDA_CONFIG}: run `varda` once, or set VARDA_CONFIG")
+    text = VARDA_CONFIG.read_text()
+    entry = json.dumps(str(fragment))
+    if entry in text:
+        return
+    shutil.copy(VARDA_CONFIG, VARDA_CONFIG.with_name(VARDA_CONFIG.name + f".bak-{NAME}-{time.strftime('%Y%m%d-%H%M%S')}"))
+    match = re.search(r"^include\s*=\s*\[", text, re.M)
+    if match:  # fragments without routes: position in the list does not matter, first is safe
+        text = text[: match.end()] + f"\n  {entry}," + text[match.end():]
+    else:
+        text = f"include = [{entry}]\n\n" + text
+    VARDA_CONFIG.write_text(text)
+    say(f"included in {VARDA_CONFIG} (backup next to it)")
+
+
+# ---------------------------------------------------------------- sessions
+
+
+def varda_task(mode: str, task: str, repo: Path) -> int:
+    return subprocess.call(["varda", "task", "add", task, "--project", str(repo), "--agent", f"{NAME}-{mode}",
+                            "--sandbox", f"{NAME}-{mode}", "--exec", "--interactive", "--reuse"])
+
+
+def dev(task: str | None) -> int:
+    repo = repo_root()
+    say(f"dev box: {repo} | PyPI + GitHub, no cloud credentials")
+    return varda_task("dev", task or f"{NAME} dev", repo)
+
+
+def approved_policy(repo: Path) -> Path:
+    origin = subprocess.run(["git", "-C", str(repo), "remote", "get-url", "origin"], capture_output=True, text=True)
+    stem = Path(origin.stdout.strip().rstrip("/")).stem if origin.returncode == 0 else repo.name
+    return BROKER_HOME / "approved" / f"{stem}.yaml"
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def infra(tenant: str | None, task: str | None) -> int:
+    repo = repo_root()
+    state = read_state()
+    tenant = tenant or state["repos"].get(str(repo)) or state.get("default_tenant") or P.get("DEFAULT_TENANT")
+    if not tenant:
+        die(f"no tenant: run `{NAME} setup you@company.com` first, or pass --tenant")
+    if shutil.which("gcp-broker") is None:
+        die("gcp-broker is not installed (install.sh installs it)")
+    if subprocess.call(["gcp-broker", "status", "--tenant", tenant]) != 0:
+        die(f"tenant {tenant} cannot mint a token; rerun `{NAME} setup <email>`")
+    state["repos"][str(repo)] = tenant
+    write_state(state)
+    policy = approved_policy(repo)
+    if not policy.exists():
+        say(f"no approved policy for this repo: read tools only. Writes: commit a broker.yaml, then "
+            f"`gcp-broker policy approve --repo {repo}`")
+
+    sessions = HOME / ".local" / "state" / "gcp-broker" / "sessions"
+    sessions.mkdir(parents=True, exist_ok=True, mode=0o700)
+    port = free_port()
+    fd, token_file = tempfile.mkstemp(dir=sessions, prefix="token.")
+    token = secrets.token_urlsafe(32)
+    os.write(fd, token.encode())
+    os.close(fd)
+    log = open(sessions / f"broker-{port}.log", "w")
+    broker = subprocess.Popen(["gcp-broker", "serve", "--tenant", tenant, "--repo", str(repo), "--port", str(port)],
+                              env=os.environ | {"GCP_BROKER_BEARER_TOKEN": token}, stdout=log, stderr=log)
+    try:
+        for _ in range(100):
+            if broker.poll() is not None:
+                die(f"the broker exited: {Path(log.name).read_text()[-2000:]}")
+            with socket.socket() as s:
+                if s.connect_ex(("127.0.0.1", port)) == 0:
+                    break
+            time.sleep(0.1)
+        else:
+            die(f"the broker did not start, see {log.name}")
+        say(f"infra box: {repo} | tenant {tenant}, gcp-broker on 127.0.0.1:{port} (log {log.name})")
+        os.environ.update(GCP_BROKER_PORT=str(port), GCP_BROKER_TOKEN_FILE=token_file)
+        return varda_task("infra", task or f"{NAME} infra", repo)
+    finally:
+        broker.terminate()
+        try:
+            broker.wait(5)
+        except subprocess.TimeoutExpired:
+            broker.kill()
+        os.unlink(token_file)
+
+
+# ---------------------------------------------------------------- image / doctor
+
+
+def image() -> int:
+    tag = P.get("IMAGE", "vnil-agents:latest")
+    if subprocess.call(["docker", "build", "-t", tag, str(SHARE / "image")]) != 0:
+        return 1
+    save = subprocess.Popen(["docker", "save", tag], stdout=subprocess.PIPE)
+    rc = subprocess.call(["msb", "image", "load"], stdin=save.stdout)
+    save.stdout.close()
+    return rc or save.wait()
+
+
+def doctor() -> int:
+    ok = True
+    for tool in ("varda", "msb", "gcp-broker", "gcloud", "git", "docker"):
+        found = shutil.which(tool)
+        ok &= bool(found) or tool == "docker"
+        print(f"{'ok ' if found else '-- '} {tool:10} {found or 'missing'}")
+    fragment = CONF / "varda.toml"
+    included = VARDA_CONFIG.exists() and str(fragment) in VARDA_CONFIG.read_text()
+    print(f"{'ok ' if included else '-- '} varda      {fragment} {'included' if included else f'not included: run {NAME} setup'}")
+    state = read_state()
+    print(f"    tenant     default {state.get('default_tenant') or P.get('DEFAULT_TENANT') or '(none)'}; {len(state['repos'])} repo(s) remembered")
+    return 0 if ok and included else 1
+
+
+# ---------------------------------------------------------------- CLI
+
+
+def take(args: list[str], *flags: str) -> str | None:
+    for flag in flags:
+        if flag in args:
+            i = args.index(flag)
+            value = args[i + 1] if i + 1 < len(args) else die(f"{flag} needs a value")
+            del args[i:i + 2]
+            return value
+    return None
+
+
+def main(argv: list[str]) -> int:
+    args = list(argv)
+    commands = {"setup", "dev", "infra", "image", "doctor", "render", "help", "-h", "--help"}
+    cmd = args.pop(0) if args and args[0] in commands else P.get("DEFAULT_MODE", "dev")
+    if cmd in ("help", "-h", "--help"):
+        print(__doc__.replace("vnil", NAME))
+        return 0
+    if cmd == "setup":
+        tenant = take(args, "--tenant", "-t")
+        projects = (take(args, "--projects") or "").split(",")
+        regions = (take(args, "--regions") or "us-central1").split(",")
+        default = "--default" in args
+        args = [a for a in args if a != "--default"]
+        if len(args) != 1:
+            die(f"usage: {NAME} setup EMAIL [--tenant NAME] [--projects a,b] [--regions r] [--default]")
+        setup(args[0], tenant, [p for p in projects if p], regions, default)
+        return 0
+    if cmd == "render":
+        render()
+        return 0
+    if cmd == "image":
+        return image()
+    if cmd == "doctor":
+        return doctor()
+    agent = take(args, "--agent", "-a")
+    if agent:
+        if agent not in ("claude", "codex", "sh"):
+            die("--agent is claude, codex or sh")
+        os.environ["VNIL_AGENT"] = agent
+    tenant = take(args, "--tenant", "-t")
+    task = args[0] if args else None
+    if cmd == "dev":
+        if tenant:
+            die("--tenant is for infra: the dev box has no cloud access")
+        return dev(task)
+    return infra(tenant, task)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
