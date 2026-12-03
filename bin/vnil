@@ -303,8 +303,9 @@ def project_config(repo: Path) -> dict:
     return tomllib.loads(path.read_text()) if path.exists() else {}
 
 
-def resolve_secret(name: str, value: str) -> str:
-    """`pass://<vault>/<item title>/<field>` is read from Proton Pass on the host; anything else is literal."""
+def resolve_secret(name: str, value: str) -> str | None:
+    """`pass://<vault>/<item title>/<field>` is read from Proton Pass on the host; anything else is literal.
+    None (with a warning) when it cannot be read: one missing secret must not block every session."""
     if not value.startswith("pass://"):
         return value
     try:
@@ -314,7 +315,8 @@ def resolve_secret(name: str, value: str) -> str:
     out = subprocess.run(["pass-cli", "item", "view", "--vault-name", vault, "--item-title", title, "--field", field],
                          capture_output=True, text=True)
     if out.returncode != 0 or not out.stdout.strip():
-        die(f"{name}: cannot read {value} from Proton Pass ({out.stderr.strip()[:200] or 'empty'}); is pass-cli logged in?")
+        say(f"{name} not set: cannot read {value} from Proton Pass ({out.stderr.strip()[:200] or 'empty'})")
+        return None
     return out.stdout.rstrip("\n")
 
 
@@ -323,17 +325,20 @@ def session_env(conf: dict, mode: str, sessions: Path) -> str | None:
     through the VNIL_ENV credential and exports it. Returns the file path."""
     if mode not in conf.get("env_modes", ["dev", "infra"]):
         return None
-    lines = []
+    lines, names = [], []
     for name, value in (conf.get("env") or {}).items():
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
             die(f"projects: {name!r} is not an environment variable name")
-        lines.append(f"export {name}={shlex.quote(resolve_secret(name, str(value)))}")
+        resolved = resolve_secret(name, str(value))
+        if resolved is not None:
+            lines.append(f"export {name}={shlex.quote(resolved)}")
+            names.append(name)
     if not lines:
         return None
     fd, path = tempfile.mkstemp(dir=sessions, prefix="env.")
     os.write(fd, ("\n".join(lines) + "\n").encode())
     os.close(fd)
-    say(f"env for this session: {', '.join(conf['env'])}")
+    say(f"env for this session: {', '.join(names)}")
     return path
 
 
