@@ -56,27 +56,28 @@ IS_SANDBOX = "1"
 
 # Credential commands run on the host, with the environment `@NAME@` exported for this session:
 # its broker, the agent to start, whether to continue the last conversation. A fork's extras can
-# gate a credential on the mode: `test "${VNIL_MODE:-}" = dev && …`.
+# gate a credential on the mode: `if [ "${VNIL_MODE:-}" = dev ]; then …; fi`. A command must
+# exit 0 even when it prints nothing (`optional` allows empty output, not a failure): no `test … && …`.
 [[agents.@NAME@.credentials]]
-command = 'test -n "${GCP_BROKER_PORT:-}" && printf "http://host.microsandbox.internal:%s/mcp" "$GCP_BROKER_PORT"'
+command = 'if [ -n "${GCP_BROKER_PORT:-}" ]; then printf "http://host.microsandbox.internal:%s/mcp" "$GCP_BROKER_PORT"; fi'
 env = "GCP_BROKER_URL"
 optional = true
 [[agents.@NAME@.credentials]]
-command = 'test -f "${GCP_BROKER_TOKEN_FILE:-/nonexistent}" && cat "$GCP_BROKER_TOKEN_FILE"'
+command = 'if [ -f "${GCP_BROKER_TOKEN_FILE:-/nonexistent}" ]; then cat "$GCP_BROKER_TOKEN_FILE"; fi'
 env = "GCP_BROKER_TOKEN"
 optional = true
 [[agents.@NAME@.credentials]]
 command = 'printf %s "${VNIL_AGENT:-claude}"'
 env = "VNIL_AGENT"
 [[agents.@NAME@.credentials]]
-command = 'test -n "${VNIL_CONTINUE:-}" && printf 1'
+command = 'if [ -n "${VNIL_CONTINUE:-}" ]; then printf 1; fi'
 env = "VNIL_CONTINUE"
 optional = true
 # The project's env (projects/<repo>.toml, secrets read from Proton Pass on the host), as shell
 # exports, base64: start.sh exports them for the agent. Like every credential, varda stages it
 # in the box for that session only (never in the repo or the persisted agent home).
 [[agents.@NAME@.credentials]]
-command = 'test -f "${VNIL_ENV_FILE:-/nonexistent}" && base64 -i "$VNIL_ENV_FILE" | tr -d "\\n"'
+command = 'if [ -f "${VNIL_ENV_FILE:-/nonexistent}" ]; then base64 -i "$VNIL_ENV_FILE" | tr -d "\\n"; fi'
 env = "VNIL_ENV_B64"
 optional = true
 [[agents.@NAME@.credentials]]
@@ -84,6 +85,6 @@ command = '@CLAUDE_TOKEN_CMD@'
 env = "CLAUDE_CODE_OAUTH_TOKEN"
 optional = true
 [[agents.@NAME@.credentials]]
-command = "test -f '@HOME@/.codex/auth.json' && base64 -i '@HOME@/.codex/auth.json' | tr -d '\\n'"
+command = "if [ -f '@HOME@/.codex/auth.json' ]; then base64 -i '@HOME@/.codex/auth.json' | tr -d '\\n'; fi"
 env = "CODEX_AUTH_B64"
 optional = true
