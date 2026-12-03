@@ -72,6 +72,13 @@ env = "VNIL_AGENT"
 command = 'test -n "${VNIL_CONTINUE:-}" && printf 1'
 env = "VNIL_CONTINUE"
 optional = true
+# The project's env (projects/<repo>.toml, secrets read from Proton Pass on the host), as shell
+# exports, base64: start.sh exports them for the agent. Like every credential, varda stages it
+# in the box for that session only (never in the repo or the persisted agent home).
+[[agents.@NAME@.credentials]]
+command = 'test -f "${VNIL_ENV_FILE:-/nonexistent}" && base64 -i "$VNIL_ENV_FILE" | tr -d "\\n"'
+env = "VNIL_ENV_B64"
+optional = true
 [[agents.@NAME@.credentials]]
 command = '@CLAUDE_TOKEN_CMD@'
 env = "CLAUDE_CODE_OAUTH_TOKEN"

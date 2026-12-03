@@ -68,7 +68,12 @@ default tenant). A fork can add:
 
 - `tenants/*.yaml`: gcp-broker tenants installed by `install.sh` (no `setup` needed);
 - `varda/extra.toml`: appended to the rendered fragment (more credentials, env, …);
-- `policies/`: the broker policies of the fork's projects.
+- `policies/`: the broker policies of the fork's projects;
+- `projects/<repo name>.toml`: per-repo session settings, matched on the session repo's folder
+  name. `egress` (dev box) and `infra_egress` add hosts, also to tasks resumed with `--id`.
+  `[env]` sets variables in the box; a `pass://<vault>/<item title>/<field>` value is read from
+  Proton Pass (`pass-cli`) on the host when the session starts, so secrets never live in the
+  repo or a `.env`. `env_modes` (default both) says which boxes get them.
 
 Keep `upstream` pointing here and `git pull upstream main` to take fixes.
 

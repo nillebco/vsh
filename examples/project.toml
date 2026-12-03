@@ -1,0 +1,8 @@
+# projects/<repo folder name>.toml in a fork: settings for sessions on that repo.
+egress = ["api.example.com"]          # dev box
+infra_egress = []                     # infra box
+env_modes = ["dev"]                   # boxes that get [env] (default: dev and infra)
+
+[env]
+EXAMPLE_API_KEY = "pass://Example/Example API key/password"   # read with pass-cli on the host
+LOG_LEVEL = "debug"                                           # literal

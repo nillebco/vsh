@@ -21,12 +21,14 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import socket
 import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from pathlib import Path
 
 SHARE = Path(__file__).resolve().parent.parent
@@ -233,6 +235,68 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
+def project_config(repo: Path) -> dict:
+    """The fork's projects/<repo name>.toml for the session's repo: extra egress and env (secrets
+    resolved on the host). It lives in the installed copy, never in the repo a box can write."""
+    path = SHARE / "projects" / f"{repo.name}.toml"
+    return tomllib.loads(path.read_text()) if path.exists() else {}
+
+
+def resolve_secret(name: str, value: str) -> str:
+    """`pass://<vault>/<item title>/<field>` is read from Proton Pass on the host; anything else is literal."""
+    if not value.startswith("pass://"):
+        return value
+    try:
+        vault, title, field = value[len("pass://"):].split("/", 2)
+    except ValueError:
+        die(f"{name}: {value!r} is not pass://<vault>/<item title>/<field>")
+    out = subprocess.run(["pass-cli", "item", "view", "--vault-name", vault, "--item-title", title, "--field", field],
+                         capture_output=True, text=True)
+    if out.returncode != 0 or not out.stdout.strip():
+        die(f"{name}: cannot read {value} from Proton Pass ({out.stderr.strip()[:200] or 'empty'}); is pass-cli logged in?")
+    return out.stdout.rstrip("\n")
+
+
+def session_env(conf: dict, mode: str, sessions: Path) -> str | None:
+    """Write the project's env for this mode as shell exports into a 0600 file; the box gets it
+    through the VNIL_ENV credential and exports it. Returns the file path."""
+    if mode not in conf.get("env_modes", ["dev", "infra"]):
+        return None
+    lines = []
+    for name, value in (conf.get("env") or {}).items():
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            die(f"projects: {name!r} is not an environment variable name")
+        lines.append(f"export {name}={shlex.quote(resolve_secret(name, str(value)))}")
+    if not lines:
+        return None
+    fd, path = tempfile.mkstemp(dir=sessions, prefix="env.")
+    os.write(fd, ("\n".join(lines) + "\n").encode())
+    os.close(fd)
+    say(f"env for this session: {', '.join(conf['env'])}")
+    return path
+
+
+def add_task_egress(task_path: Path, hosts: list[str]) -> None:
+    """Merge hosts into the task's `egress:` list (varda keeps it for every launch and resume)."""
+    text = task_path.read_text()
+    _, front, body = text.split("---", 2)
+    lines = front.strip("\n").splitlines()
+    if "egress:" in lines:
+        at = lines.index("egress:") + 1
+        end = at
+        while end < len(lines) and lines[end].startswith("- "):
+            end += 1
+        current = [line[2:].strip() for line in lines[at:end]]
+        missing = [h for h in hosts if h not in current]
+        lines[end:end] = [f"- {h}" for h in missing]
+    else:
+        missing = hosts
+        lines += ["egress:"] + [f"- {h}" for h in hosts]
+    if missing:
+        task_path.write_text("---\n" + "\n".join(lines) + "\n---" + body)
+        say(f"task egress += {', '.join(missing)}")
+
+
 def task_file(task_id: str) -> tuple[Path, dict[str, str]]:
     out = subprocess.run(["varda", "task", "resolve", task_id], capture_output=True, text=True)
     if out.returncode != 0 or not out.stdout.strip():
@@ -246,7 +310,7 @@ def task_file(task_id: str) -> tuple[Path, dict[str, str]]:
 def session(mode: str, tenant: str | None, task: str | None, description: str | None, task_id: str | None) -> int:
     """Start this session's broker, then run (or, with --id, move and resume) the task in the box."""
     if task_id:
-        _, fields = task_file(task_id)
+        task_path, fields = task_file(task_id)
         if not fields.get("project"):
             die(f"task {task_id} has no project")
         repo = Path(fields["project"])
@@ -277,6 +341,12 @@ def session(mode: str, tenant: str | None, task: str | None, description: str | 
 
     sessions = HOME / ".local" / "state" / "gcp-broker" / "sessions"
     sessions.mkdir(parents=True, exist_ok=True, mode=0o700)
+    conf = project_config(repo)
+    hosts = [h for h in conf.get("egress" if mode == "dev" else "infra_egress", [])]
+    hosts += [h for h in os.environ.get("VNIL_EGRESS", "").split(",") if h]
+    env_file = session_env(conf, mode, sessions)
+    if env_file:
+        os.environ["VNIL_ENV_FILE"] = env_file
     port = free_port()
     fd, token_file = tempfile.mkstemp(dir=sessions, prefix="token.")
     token = secrets.token_urlsafe(32)
@@ -306,9 +376,11 @@ def session(mode: str, tenant: str | None, task: str | None, description: str | 
                 if subprocess.call(["varda", "task", "set-sandbox", sandbox, task_id], stdout=subprocess.DEVNULL) != 0:
                     die(f"cannot move task {task_id} to {sandbox}")
                 say(f"task {task_id} moves from {current or '(route default)'} to {sandbox} (same repo, same conversation)")
+            if hosts:
+                add_task_egress(task_path, hosts)
             os.environ["VNIL_CONTINUE"] = "1"
             return subprocess.call(["varda", "task", "resume", "--interactive", "--fresh", task_id])
-        egress = os.environ.get("VNIL_EGRESS", "")
+        egress = ",".join(dict.fromkeys(hosts))
         return subprocess.call(["varda", "task", "add", task or f"{NAME} {mode}", *([description] if description else []),
                                 *(["--egress", egress] if egress else []), "--project", str(repo), "--agent", NAME,
                                 "--sandbox", sandbox, "--exec", "--interactive", "--reuse"])
@@ -319,6 +391,8 @@ def session(mode: str, tenant: str | None, task: str | None, description: str | 
         except subprocess.TimeoutExpired:
             broker.kill()
         os.unlink(token_file)
+        if env_file:
+            os.unlink(env_file)
 
 
 # ---------------------------------------------------------------- image / doctor

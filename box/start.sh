@@ -59,6 +59,13 @@ else
   echo "vnil: $mode box without a broker (no git push, no cloud): start sessions with the vnil command" >&2
 fi
 
+# The project's env (secrets included), resolved on the host for this session only.
+if [ -n "${VNIL_ENV_B64:-}" ]; then
+  eval "$(printf %s "$VNIL_ENV_B64" | base64 -d)"
+  echo "vnil: project env: $(printf %s "$VNIL_ENV_B64" | base64 -d | sed -n 's/^export \([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' | tr '\n' ' ')" >&2
+fi
+unset VNIL_ENV_B64
+
 cd "$project" || exit 1
 agent="${VNIL_AGENT:-claude}"
 if [ "$batch" = --batch ]; then  # varda non-interactive run: the prompt arrives on stdin

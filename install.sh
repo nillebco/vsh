@@ -20,6 +20,7 @@ marker="# installed by $NAME install.sh"
 echo "$NAME -> $share"
 rm -rf "$share.new" && mkdir -p "$share.new"
 cp -R "$here/bin" "$here/box" "$here/varda" "$here/image" "$here/profile.env" "$share.new/"
+[ -d "$here/projects" ] && cp -R "$here/projects" "$share.new/"
 chmod 755 "$share.new/bin/vnil" "$share.new/box/start.sh"
 rm -rf "$share" && mv "$share.new" "$share"
 
