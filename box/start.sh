@@ -46,6 +46,19 @@ EOF
 # The profile's extra mounts (knowledge bases, vaults…): tell the agent they exist.
 extra="$(for d in /opt/*/; do case "$d" in /opt/vnil/|/opt/claude-home/|/opt/codex-home/) ;; *) printf '%s ' "${d%/}";; esac; done)"
 [ -n "$extra" ] && printf '\nAlso mounted (shared with the host, read them for context): %s\n' "$extra" >> "$CLAUDE_CONFIG_DIR/CLAUDE.md"
+# Skills shipped by a mounted folder (<mount>/.claude/skills/<name>/SKILL.md) load in every session,
+# whatever the project: copies in the agent home, refreshed each start (the last set is removed).
+skills="$CLAUDE_CONFIG_DIR/skills"
+mkdir -p "$skills"
+[ -f "$skills/.vnil-mounted" ] && while read -r name; do rm -rf "${skills:?}/$name"; done < "$skills/.vnil-mounted"
+: > "$skills/.vnil-mounted"
+for d in $extra; do
+  for s in "$d"/.claude/skills/*/; do
+    name="$(basename "$s")"
+    [ -f "$s/SKILL.md" ] && [ ! -e "$skills/$name" ] && cp -R "$s" "$skills/$name" && echo "$name" >> "$skills/.vnil-mounted"
+  done
+done
+[ -s "$skills/.vnil-mounted" ] && echo "vnil: skills from the mounted folders: $(tr '\n' ' ' < "$skills/.vnil-mounted")" >&2
 [ "$mode" = office ] && printf '\nIn this office box git_push may also publish main (fast-forward only): the repo is\nmeant to be published directly, after the human confirms. git_fetch and rebase first.\n' >> "$CLAUDE_CONFIG_DIR/CLAUDE.md"
 cp "$CLAUDE_CONFIG_DIR/CLAUDE.md" "$CODEX_HOME/AGENTS.md"
 
