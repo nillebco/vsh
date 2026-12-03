@@ -76,20 +76,24 @@ if [ "$batch" = --batch ]; then  # varda non-interactive run: the prompt arrives
 fi
 prompt=""
 [ -n "${VARDA_PROMPT_FILE:-}" ] && [ -f "$VARDA_PROMPT_FILE" ] && prompt="$(cat "$VARDA_PROMPT_FILE")"
+# The session ends with the agent: quitting claude/codex closes the box (--agent sh for a shell).
+[ "$agent" = sh ] && exec sh
 if [ -n "${VNIL_CONTINUE:-}" ]; then
-  echo "vnil: continuing the last conversation in $project" >&2
+  # Continue only when there is a conversation to continue; otherwise start the task afresh.
+  slug="$(printf %s "$project" | tr '/.' '--')"
   case "$agent" in
-    codex) codex resume --last --dangerously-bypass-approvals-and-sandbox -C "$project" \
-             || codex --dangerously-bypass-approvals-and-sandbox -C "$project" ;;
-    sh)    ;;
-    *)     claude --continue --permission-mode bypassPermissions \
-             || claude ${prompt:+"$prompt"} --permission-mode bypassPermissions ;;
+    codex) if [ -n "$(ls -A "$CODEX_HOME/sessions" 2>/dev/null)" ]; then
+             echo "vnil: continuing the last codex conversation" >&2
+             exec codex resume --last --dangerously-bypass-approvals-and-sandbox -C "$project"
+           fi ;;
+    *)     if ls "$CLAUDE_CONFIG_DIR/projects/$slug"/*.jsonl >/dev/null 2>&1; then
+             echo "vnil: continuing the last conversation in $project" >&2
+             exec claude --continue --permission-mode bypassPermissions
+           fi ;;
   esac
-else
-  case "$agent" in
-    codex) codex --no-daemon --dangerously-bypass-approvals-and-sandbox -C "$project" ${prompt:+"$prompt"} ;;
-    sh)    ;;
-    *)     claude ${prompt:+"$prompt"} --permission-mode bypassPermissions ;;
-  esac
+  echo "vnil: no earlier conversation for $project here: starting the task afresh" >&2
 fi
-exec sh   # quitting the agent leaves a shell in the box
+case "$agent" in
+  codex) exec codex --no-daemon --dangerously-bypass-approvals-and-sandbox -C "$project" ${prompt:+"$prompt"} ;;
+  *)     exec claude ${prompt:+"$prompt"} --permission-mode bypassPermissions ;;
+esac
