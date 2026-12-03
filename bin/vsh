@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""vnil — varda sessions in two boxes: dev (PyPI + GitHub fetch, no cloud) and infra (Google
+"""vsh — varda sessions in two boxes: dev (PyPI + GitHub fetch, no cloud) and infra (Google
 Cloud through gcp-broker, no internet). Both get a per-session gcp-broker on the host that does
 git fetch/pull/push with your credentials, so no box holds a token. Runs from the installed copy
 (~/.local/share/<NAME>), never from a checkout a box can write.
 
-  vnil setup EMAIL [--tenant NAME] [--projects a,b] [--regions r1,r2] [--default]
-  vnil [session] dev   [options] ["task"] ["description"]
-  vnil [session] infra [--tenant NAME] [options] ["task"] ["description"]
-  vnil [session] office [options] ["task"] ["description"]   meeting notes, knowledge: picked Drive files + git
-  vnil [session] dev|infra|office --id N   move task N to that box (same repo, same conversation) and resume it
-  vnil "task"                         = the profile's DEFAULT_MODE
-  vnil image                          build the box image and load it into msb (Windows: provision the toolchain)
-  vnil secret set|rm NAME / list      Windows: a secret for the boxes, stored DPAPI-encrypted (CLAUDE_CODE_OAUTH_TOKEN,
+  vsh setup EMAIL [--tenant NAME] [--projects a,b] [--regions r1,r2] [--default]
+  vsh [session] dev   [options] ["task"] ["description"]
+  vsh [session] infra [--tenant NAME] [options] ["task"] ["description"]
+  vsh [session] office [options] ["task"] ["description"]   meeting notes, knowledge: picked Drive files + git
+  vsh [session] dev|infra|office --id N   move task N to that box (same repo, same conversation) and resume it
+  vsh "task"                         = the profile's DEFAULT_MODE
+  vsh image                          build the box image and load it into msb (Windows: provision the toolchain)
+  vsh secret set|rm NAME / list      Windows: a secret for the boxes, stored DPAPI-encrypted (CLAUDE_CODE_OAUTH_TOKEN,
                                       the profile's SECRETS)
-  vnil doctor                         check the host side
+  vsh doctor                         check the host side
 
   options: --agent claude|codex|sh   --egress h1,h2 (extra hosts for this session)
 """
@@ -65,7 +65,7 @@ def load_profile() -> dict[str, str]:
 
 
 P = load_profile()
-NAME = P.get("NAME", "vnil")
+NAME = P.get("NAME", "vsh")
 CONF = HOME / ".config" / NAME
 VARDA_HOME = Path(os.environ.get("VARDA_HOME") or HOME / ".varda")
 VARDA_CONFIG = Path(os.environ.get("VARDA_CONFIG", VARDA_HOME / "config.toml"))
@@ -181,7 +181,7 @@ AGENT_HOMES = HOME / ".local" / "state" / NAME
 
 def toolchain() -> dict:
     """Windows: the installed toolchain's descriptor (windows/toolchain.py install writes it)."""
-    base = VARDA_HOME / "toolchains" / "vnil"
+    base = VARDA_HOME / "toolchains" / "vsh"
     current = base / "current"
     if not current.exists():
         die(f"no toolchain in {base}: run `{NAME} image` (or install.ps1)")
@@ -215,7 +215,7 @@ def mounts() -> list[str]:
         return windows_mounts()
     for home in ("claude-home", "codex-home"):
         (AGENT_HOMES / home).mkdir(parents=True, exist_ok=True, mode=0o700)
-    out = [f"{SHARE / 'box'}:/opt/vnil:ro",
+    out = [f"{SHARE / 'box'}:/opt/vsh:ro",
            f"{AGENT_HOMES / 'claude-home'}:/opt/claude-home:rw",
            f"{AGENT_HOMES / 'codex-home'}:/opt/codex-home:rw"]
     for spec in P.get("MOUNTS", "").split():
@@ -272,7 +272,7 @@ def render() -> Path:
     name, email = git_identity()
     values = {
         "NAME": NAME,
-        "IMAGE": P.get("IMAGE", "vnil-agents:latest"),
+        "IMAGE": P.get("IMAGE", "vsh-agents:latest"),
         "HOME": str(HOME),
         "MOUNTS": json.dumps(mounts()),
         "DEV_EGRESS": json.dumps(["host"] + DEV_HOSTS + MODEL_HOSTS + P.get("DEV_EGRESS", "").split()),
@@ -478,7 +478,7 @@ def resolve_secret(name: str, value: str) -> str | None:
 
 def session_env(conf: dict, mode: str, sessions: Path) -> str | None:
     """Write the project's env for this mode as shell exports into a 0600 file; the box gets it
-    through the VNIL_ENV credential and exports it. Returns the file path."""
+    through the VSH_ENV credential and exports it. Returns the file path."""
     if mode not in conf.get("env_modes", ["dev", "infra"]):
         return None
     values = {}
@@ -492,7 +492,7 @@ def session_env(conf: dict, mode: str, sessions: Path) -> str | None:
         return None
     names = list(values)
     if WINDOWS:  # no files to stage in a processcontainer: base64 JSON, for start.ps1, through the env
-        os.environ["VNIL_ENV_B64"] = base64.b64encode(json.dumps(values).encode()).decode()
+        os.environ["VSH_ENV_B64"] = base64.b64encode(json.dumps(values).encode()).decode()
         say(f"env for this session: {', '.join(names)}")
         return None
     lines = [f"export {name}={shlex.quote(value)}" for name, value in values.items()]
@@ -538,7 +538,7 @@ def windows_session_env(mode: str, port: int, token: str) -> None:
     """Windows: varda takes credentials `from_env` only, so this process carries this session's
     values (template.windows.toml lists them) into the one varda it starts."""
     os.environ.update(GCP_BROKER_URL=f"http://127.0.0.1:{port}/mcp", GCP_BROKER_TOKEN=token,
-                      VNIL_AGENT=os.environ.get("VNIL_AGENT", "claude"))
+                      VSH_AGENT=os.environ.get("VSH_AGENT", "claude"))
     codex_auth = HOME / ".codex" / "auth.json"
     if codex_auth.exists():
         os.environ["CODEX_AUTH_B64"] = base64.b64encode(codex_auth.read_bytes()).decode()
@@ -546,7 +546,7 @@ def windows_session_env(mode: str, port: int, token: str) -> None:
         value = os.environ.get(name) or secret_get(name)
         if value:
             os.environ[name] = value
-        elif name == "CLAUDE_CODE_OAUTH_TOKEN" and os.environ["VNIL_AGENT"] == "claude":
+        elif name == "CLAUDE_CODE_OAUTH_TOKEN" and os.environ["VSH_AGENT"] == "claude":
             say(f"no Claude token: run `claude setup-token` on the host, then `{NAME} secret set CLAUDE_CODE_OAUTH_TOKEN`")
         else:
             say(f"{name} not set for this session (`{NAME} secret set {name}`)")
@@ -614,10 +614,10 @@ def session(mode: str, tenant: str | None, task: str | None, description: str | 
     sessions.mkdir(parents=True, exist_ok=True, mode=0o700)
     conf = project_config(repo)
     hosts = [h for h in conf.get({"dev": "egress", "infra": "infra_egress", "office": "office_egress"}[mode], [])]
-    hosts += [h for h in os.environ.get("VNIL_EGRESS", "").split(",") if h]
+    hosts += [h for h in os.environ.get("VSH_EGRESS", "").split(",") if h]
     env_file = session_env(conf, mode, sessions)
     if env_file:
-        os.environ["VNIL_ENV_FILE"] = env_file
+        os.environ["VSH_ENV_FILE"] = env_file
     port = free_port()
     fd, token_file = tempfile.mkstemp(dir=sessions, prefix="token.")
     token = secrets.token_urlsafe(32)
@@ -639,7 +639,7 @@ def session(mode: str, tenant: str | None, task: str | None, description: str | 
             die(f"the broker did not start, see {log.name}")
         what = f"tenant {tenant} + git" if tenant else ("git + picked Drive files" if gdrive else "git only")
         say(f"{mode} box: {repo} | gcp-broker ({what}) on 127.0.0.1:{port} (log {log.name})")
-        os.environ.update(GCP_BROKER_PORT=str(port), GCP_BROKER_TOKEN_FILE=token_file, VNIL_MODE=mode)
+        os.environ.update(GCP_BROKER_PORT=str(port), GCP_BROKER_TOKEN_FILE=token_file, VSH_MODE=mode)
         if WINDOWS:
             windows_session_env(mode, port, token)
         sandbox = f"{NAME}-{mode}"
@@ -651,7 +651,7 @@ def session(mode: str, tenant: str | None, task: str | None, description: str | 
                 say(f"task {task_id} moves from {current or '(route default)'} to {sandbox} (same repo, same conversation)")
             if hosts:
                 add_task_egress(task_path, hosts)
-            os.environ["VNIL_CONTINUE"] = "1"
+            os.environ["VSH_CONTINUE"] = "1"
             return subprocess.call([exe("varda"), "task", "resume", "--interactive", "--fresh", task_id])
         egress = ",".join(dict.fromkeys(hosts))
         return subprocess.call([exe("varda"), "task", "add", task or f"{NAME} {mode}", *([description] if description else []),
@@ -678,7 +678,7 @@ def image() -> int:
         if rc == 0:
             render()
         return rc
-    tag = P.get("IMAGE", "vnil-agents:latest")
+    tag = P.get("IMAGE", "vsh-agents:latest")
     if subprocess.call(["docker", "build", "-t", tag, str(SHARE / "image")]) != 0:
         return 1
     save = subprocess.Popen(["docker", "save", tag], stdout=subprocess.PIPE)
@@ -740,7 +740,7 @@ def main(argv: list[str]) -> int:
             die(f"usage: {NAME} session dev|infra|office [--id N | \"task\" [\"description\"]]")
     cmd = args.pop(0) if args and args[0] in commands else P.get("DEFAULT_MODE", "dev")
     if cmd in ("help", "-h", "--help"):
-        print(__doc__.replace("vnil", NAME))
+        print(__doc__.replace("vsh", NAME))
         return 0
     if cmd == "setup":
         tenant = take(args, "--tenant", "-t")
@@ -765,10 +765,10 @@ def main(argv: list[str]) -> int:
     if agent:
         if agent not in ("claude", "codex", "sh"):
             die("--agent is claude, codex or sh")
-        os.environ["VNIL_AGENT"] = agent
+        os.environ["VSH_AGENT"] = agent
     egress = take(args, "--egress", "-e")
     if egress:  # extra exact hosts for this session only, e.g. an API the code under work calls
-        os.environ["VNIL_EGRESS"] = egress
+        os.environ["VSH_EGRESS"] = egress
     tenant = take(args, "--tenant", "-t")
     task_id = take(args, "--id")
     if task_id and args:

@@ -1,13 +1,13 @@
-# vnil toolchain for Windows: the processcontainer counterpart of image/Dockerfile.
+# vsh toolchain for Windows: the processcontainer counterpart of image/Dockerfile.
 #
 # An MXC processcontainer runs HOST binaries, so instead of an image install.ps1 provisions one
 # pinned, versioned folder, granted read-only to the boxes:
 #
-#   %VARDA_HOME%\toolchains\vnil\<toolchain.version>\
+#   %VARDA_HOME%\toolchains\vsh\<toolchain.version>\
 #
 # Every artifact is pinned by version AND hash; the provisioner refuses a mismatch, and a changed
 # pin means a new toolchain.version (a new folder, switched over once complete, so a running
-# session never sees a half-updated one). Shared by vnil and its forks (vadc, ...).
+# session never sees a half-updated one). Shared by vsh and its forks (vadc, ...).
 #
 # Kinds:   zip (extract into dest) | exe (save as dest) | python (`uv python install` into dest)
 # side:    "sandbox" (granted read-only to the boxes, on their PATH) or "host" (the launcher's PATH only)
@@ -18,7 +18,7 @@
 # Pins gathered 2026-12-03, each release at least two weeks old.
 
 [toolchain]
-name = "vnil"
+name = "vsh"
 version = "2026.12.03"
 platform = "windows-x86_64"
 
@@ -98,7 +98,7 @@ dest = 'host'
 path = ['host\google-cloud-sdk\bin']
 side = "host"
 host_fallback = "gcloud"
-# Bundles its own Python. For gcp-broker and `vnil setup` (each tenant gets its own CLOUDSDK_CONFIG).
+# Bundles its own Python. For gcp-broker and `vsh setup` (each tenant gets its own CLOUDSDK_CONFIG).
 
 [[toolchain.tools]]
 name = "host-git"

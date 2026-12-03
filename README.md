@@ -1,9 +1,9 @@
-# vnil
+# vsh
 
 Coding-agent sessions in [varda](https://github.com/nillebco/varda) microVMs, split in boxes
 that never mix internet access with cloud credentials:
 
-| | `vnil dev` | `vnil infra` | `vnil office` |
+| | `vsh dev` | `vsh infra` | `vsh office` |
 |---|---|---|---|
 | For | code and tests | cloud operations | organisational work: meeting notes, knowledge bases |
 | Egress | PyPI, GitHub (fetch), the model APIs, the host (for the broker) | the model APIs, the host (for the broker) | the model APIs, the host (for the broker) |
@@ -25,13 +25,13 @@ force without a lease). In infra the agent also asks it for reads (`gcp_query`, 
 Needs varda, msb (microsandbox), docker, gcloud, git, uv and python3.
 
 ```sh
-git clone https://github.com/nillebco/vnil && cd vnil
-./install.sh              # copies itself to ~/.local/share/vnil, installs gcp-broker
-vnil image                # builds the box image (claude, codex, gh, uv) and loads it into msb
-vnil setup you@company.com
+git clone https://github.com/nillebco/vsh && cd vsh
+./install.sh              # copies itself to ~/.local/share/vsh, installs gcp-broker
+vsh image                # builds the box image (claude, codex, gh, uv) and loads it into msb
+vsh setup you@company.com
 ```
 
-`vnil setup EMAIL` signs that account in **in its own gcloud config dir**
+`vsh setup EMAIL` signs that account in **in its own gcloud config dir**
 (`~/.config/gcloud-<tenant>`; your usual gcloud setup is untouched). The tenant is named after
 the email's domain (`you@acme.com` → `acme`). Setup then lists the projects the account sees
 (narrow them with `--projects a,b`), writes the gcp-broker tenant and renders the varda
@@ -43,13 +43,13 @@ signed in side by side.
 
 ```sh
 cd ~/src/my-service
-vnil dev "add retries"                 # claude in the dev box (--agent codex|sh)
-vnil infra "why is prod 500ing"        # default tenant; remembered per repo
-vnil infra --tenant globex "deploy"    # another identity
-vnil dev --egress api.example.com "…"  # extra hosts for this session
-vnil session infra --id 12             # move task 12 to the other box and continue it
-vnil office "integrate today's meeting notes"   # GDRIVE_TOKEN in profile.env; the Picker opens on the host
-vnil doctor
+vsh dev "add retries"                 # claude in the dev box (--agent codex|sh)
+vsh infra "why is prod 500ing"        # default tenant; remembered per repo
+vsh infra --tenant globex "deploy"    # another identity
+vsh dev --egress api.example.com "…"  # extra hosts for this session
+vsh session infra --id 12             # move task 12 to the other box and continue it
+vsh office "integrate today's meeting notes"   # GDRIVE_TOKEN in profile.env; the Picker opens on the host
+vsh doctor
 ```
 
 ### Per-project policy
@@ -71,24 +71,24 @@ rights, no Docker, no msb). Needs Windows 11 24H2/25H2 at build **26100.9711 / 2
 later; nothing else: install.ps1 fetches the rest, pinned by version and sha256.
 
 ```powershell
-git clone https://github.com/nillebco/vnil; cd vnil
+git clone https://github.com/nillebco/vsh; cd vsh
 powershell -ExecutionPolicy Bypass -File .\install.ps1 you@company.com
 # new window:
-cd C:\src\my-service; vnil dev "add retries"
+cd C:\src\my-service; vsh dev "add retries"
 ```
 
 `install.ps1` provisions the toolchain (`windows\toolchain.toml`: claude, codex, MinGit, uv and
 Python for the boxes; gcloud, git and gh for the host when you have none), installs varda and
-gcp-broker, puts the `vnil` command on your PATH, renders the varda block, asks once for the
-Claude token (`claude setup-token`) and runs `vnil setup` for the email. Rerun it after a pull.
+gcp-broker, puts the `vsh` command on your PATH, renders the varda block, asks once for the
+Claude token (`claude setup-token`) and runs `vsh setup` for the email. Rerun it after a pull.
 
 What differs from macOS:
 
-- no image: the boxes run the toolchain folder, granted read-only (`vnil image` re-provisions it);
+- no image: the boxes run the toolchain folder, granted read-only (`vsh image` re-provisions it);
 - mounts keep their host paths (a profile mount's `/opt/...` target is dropped; one missing on
   this machine is skipped);
 - varda takes Windows credentials `from_env` only, so secrets are stored per user with DPAPI:
-  `vnil secret set CLAUDE_CODE_OAUTH_TOKEN`, and the profile's `SECRETS`; `varda/extra.toml`
+  `vsh secret set CLAUDE_CODE_OAUTH_TOKEN`, and the profile's `SECRETS`; `varda/extra.toml`
   (sh credential commands) is not used, `varda/extra.windows.toml` is;
 - the box shell is PowerShell (Git Bash cannot start in a processcontainer): Claude Code runs
   with its PowerShell tool;

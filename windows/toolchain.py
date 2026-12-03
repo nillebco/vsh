@@ -2,10 +2,10 @@
 # requires-python = ">=3.11"
 # dependencies = ["truststore>=0.10"]
 # ///
-"""Provision the vnil Windows toolchain (windows/toolchain.toml). Driven by install.ps1.
+"""Provision the vsh Windows toolchain (windows/toolchain.toml). Driven by install.ps1.
 
   install [--optional]  download, verify and install every tool into
-                        %VARDA_HOME%\\toolchains\\vnil\\<version>, then mark it current
+                        %VARDA_HOME%\\toolchains\\vsh\\<version>, then mark it current
   verify                download and hash-check every artifact without installing (any OS)
   paths                 print the host-side toolchain dirs, one per line (for a launcher's PATH)
   root                  print the installed toolchain's root folder
@@ -129,7 +129,7 @@ class Toolchain:
             self.marker(tool).write_text(tool["version"] + "\n", encoding="utf-8")
         self.write_descriptor()
         (self.base / "current").write_text(self.version + "\n", encoding="utf-8")
-        log(f"vnil toolchain {self.version} ready at {self.root}")
+        log(f"vsh toolchain {self.version} ready at {self.root}")
 
     def _install_zip(self, tool: dict) -> None:
         dest = self.root / rel(tool["dest"])

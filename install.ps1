@@ -1,4 +1,4 @@
-# Install vnil (or a fork: the name comes from profile.env) on Windows, in one command:
+# Install vsh (or a fork: the name comes from profile.env) on Windows, in one command:
 #
 #   powershell -ExecutionPolicy Bypass -File .\install.ps1 [you@company.com] [-Tenant NAME] [-Projects a,b]
 #
@@ -115,7 +115,7 @@ function Write-Wrapper([string]$Command, [string]$Sub) {
         "rem installed by $Name install.ps1 ($Repo); edit there and rerun it.",
         "setlocal",
         "set ""PATH=%PATH%;$PathLine""",
-        """$Uv"" run --quiet --no-project --python 3.13 python ""$Share\bin\vnil"" $Sub%*",
+        """$Uv"" run --quiet --no-project --python 3.13 python ""$Share\bin\vsh"" $Sub%*",
         "exit /b %ERRORLEVEL%"
     ) | Set-Content -Encoding ASCII "$CmdDir\$Command.cmd"
     Write-Host "  $CmdDir\$Command.cmd$(if ($Sub) { " (= $Name $($Sub.Trim()))" })"
@@ -131,7 +131,7 @@ if (-not (@($UserPath -split ';') -contains $CmdDir)) {
     Write-Host "$CmdDir added to your PATH (new windows)"
 }
 $env:PATH = "$CmdDir;$env:PATH"
-$Vnil = "$CmdDir\$Name.cmd"
+$Vsh = "$CmdDir\$Name.cmd"
 
 # 4. Tenants and the varda block.
 if (Test-Path "$Repo\tenants") {
@@ -140,13 +140,13 @@ if (Test-Path "$Repo\tenants") {
     Copy-Item -Force "$Repo\tenants\*.yaml" $Tenants
     Write-Host "tenants -> $Tenants"
 }
-& $Vnil render
+& $Vsh render
 if ($LASTEXITCODE -ne 0) { throw "$Name render failed" }
 
 # 5. Secrets for the boxes, asked once (Enter skips one; later: <NAME> secret set NAME).
 if (-not $NoSecrets -and [Environment]::UserInteractive) {
     $Root = (Invoke-Toolchain @("root")).Trim()
-    foreach ($line in @(& $Vnil secret list)) {
+    foreach ($line in @(& $Vsh secret list)) {
         if ($line -notmatch '^--\s+(\S+)') { continue }
         $secret = $Matches[1]
         if ($secret -eq "CLAUDE_CODE_OAUTH_TOKEN") {
@@ -154,7 +154,7 @@ if (-not $NoSecrets -and [Environment]::UserInteractive) {
             Write-Host "  & ""$Root\bin\claude.exe"" setup-token"
         }
         $ErrorActionPreference = "Continue"
-        & $Vnil secret set $secret
+        & $Vsh secret set $secret
         $ErrorActionPreference = "Stop"
     }
 }
@@ -164,12 +164,12 @@ if ($Email) {
     $setup = @("setup", $Email)
     if ($Tenant) { $setup += @("--tenant", $Tenant) }
     if ($Projects) { $setup += @("--projects", $Projects) }
-    & $Vnil @setup
+    & $Vsh @setup
     if ($LASTEXITCODE -ne 0) { throw "$Name setup $Email failed" }
 }
 
 $ErrorActionPreference = "Continue"
-& $Vnil doctor
+& $Vsh doctor
 & varda doctor
 Write-Host ""
 Write-Host "Done. In a new window: cd <a repo>; $Name ""<task>""   ($Name dev / $Name infra, --agent codex)"

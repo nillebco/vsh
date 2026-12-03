@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install vnil (or a fork: the name comes from profile.env) for this user:
+# Install vsh (or a fork: the name comes from profile.env) for this user:
 #   - a copy of bin/, box/, varda/, image/ and profile.env in ~/.local/share/<NAME>
 #     (what runs on the host never runs from a checkout a box can write);
 #   - ~/.local/bin/<NAME> and the profile's ALIASES;
@@ -21,7 +21,7 @@ echo "$NAME -> $share"
 rm -rf "$share.new" && mkdir -p "$share.new"
 cp -R "$here/bin" "$here/box" "$here/varda" "$here/image" "$here/profile.env" "$share.new/"
 [ -d "$here/projects" ] && cp -R "$here/projects" "$share.new/"
-chmod 755 "$share.new/bin/vnil" "$share.new/box/start.sh"
+chmod 755 "$share.new/bin/vsh" "$share.new/box/start.sh"
 rm -rf "$share" && mv "$share.new" "$share"
 
 wrapper() {  # wrapper NAME [SUBCOMMAND]
@@ -35,7 +35,7 @@ wrapper() {  # wrapper NAME [SUBCOMMAND]
     fi
   fi
   mkdir -p "$bin"
-  printf '#!/bin/sh\n%s\nexec "%s/bin/vnil" %s"$@"\n' "$marker" "$share" "${2:+$2 }" > "$target"
+  printf '#!/bin/sh\n%s\nexec "%s/bin/vsh" %s"$@"\n' "$marker" "$share" "${2:+$2 }" > "$target"
   chmod 755 "$target"
   echo "  $target${2:+ (= $NAME $2)}"
 }
@@ -56,7 +56,7 @@ if [ -d "$here/tenants" ]; then
 fi
 
 if [ -f "$HOME/.config/$NAME/varda.toml" ] || [ -d "$here/tenants" ]; then
-  "$share/bin/vnil" render
+  "$share/bin/vsh" render
 fi
 
 cat <<EOF

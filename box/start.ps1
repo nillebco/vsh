@@ -1,7 +1,7 @@
 # Runs INSIDE the Windows box (an MXC processcontainer; this folder is granted read-only). The
 # counterpart of start.sh: wires the session's gcp-broker as an MCP server (git in both modes,
-# Google Cloud in infra), then starts the agent picked by VNIL_AGENT: claude (default), codex or sh
-# (a PowerShell prompt). VNIL_CONTINUE=1 continues the repo's last conversation.
+# Google Cloud in infra), then starts the agent picked by VSH_AGENT: claude (default), codex or sh
+# (a PowerShell prompt). VSH_CONTINUE=1 continues the repo's last conversation.
 #
 #   start.ps1 PROJECT [--batch]
 param(
@@ -9,8 +9,8 @@ param(
     [Parameter(Position = 1)] [string]$Batch = ""
 )
 $ErrorActionPreference = "Continue"
-$mode = if ($env:VNIL_MODE) { $env:VNIL_MODE } else { "dev" }
-function Say([string]$Msg) { [Console]::Error.WriteLine("vnil: $Msg") }
+$mode = if ($env:VSH_MODE) { $env:VSH_MODE } else { "dev" }
+function Say([string]$Msg) { [Console]::Error.WriteLine("vsh: $Msg") }
 
 $claudeHome = $env:CLAUDE_CONFIG_DIR
 $codexHome = $env:CODEX_HOME
@@ -40,7 +40,7 @@ if ($mode -eq "infra") {
     $where = "the dev box: PyPI and GitHub (fetch) are reachable; no cloud access. For Google Cloud work the human moves this task to the infra box."
 }
 $instructions = @"
-# vnil box
+# vsh box
 
 You run in $where
 The box is a Windows processcontainer: the shell is PowerShell (no bash), and only the project,
@@ -55,8 +55,8 @@ if ($mode -eq "office") {
     $instructions += "`nIn this office box git_push may also publish main (fast-forward only): the repo is`nmeant to be published directly, after the human confirms. git_fetch and rebase first.`n"
 }
 # The profile's extra mounts (knowledge bases, vaults...): tell the agent they exist.
-if ($env:VNIL_MOUNTS) {
-    $instructions += "`nAlso mounted (shared with the host, read them for context): $($env:VNIL_MOUNTS -replace ';', ' ')`n"
+if ($env:VSH_MOUNTS) {
+    $instructions += "`nAlso mounted (shared with the host, read them for context): $($env:VSH_MOUNTS -replace ';', ' ')`n"
 }
 Set-Content -Encoding UTF8 (Join-Path $claudeHome "CLAUDE.md") $instructions
 Set-Content -Encoding UTF8 (Join-Path $codexHome "AGENTS.md") $instructions
@@ -72,20 +72,20 @@ if ($env:GCP_BROKER_URL -and $env:GCP_BROKER_TOKEN) {
     elseif ($mode -eq "office") { Say "office box; picked Google Drive files and git through the broker ($($env:GCP_BROKER_URL))" }
     else { Say "dev box; git fetch/pull/push through the broker ($($env:GCP_BROKER_URL))" }
 } else {
-    Say "$mode box without a broker (no git push, no cloud): start sessions with the vnil command"
+    Say "$mode box without a broker (no git push, no cloud): start sessions with the vsh command"
 }
 [IO.File]::WriteAllText($cfg, $text)
 
 # The project's env (secrets included), resolved on the host for this session only.
-if ($env:VNIL_ENV_B64) {
-    $vars = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:VNIL_ENV_B64)) | ConvertFrom-Json
+if ($env:VSH_ENV_B64) {
+    $vars = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:VSH_ENV_B64)) | ConvertFrom-Json
     foreach ($p in $vars.PSObject.Properties) { Set-Item -Path "Env:$($p.Name)" -Value $p.Value }
     Say "project env: $(@($vars.PSObject.Properties.Name) -join ' ')"
 }
-Remove-Item Env:VNIL_ENV_B64 -ErrorAction SilentlyContinue
+Remove-Item Env:VSH_ENV_B64 -ErrorAction SilentlyContinue
 
 Set-Location $Project
-$agent = if ($env:VNIL_AGENT) { $env:VNIL_AGENT } else { "claude" }
+$agent = if ($env:VSH_AGENT) { $env:VSH_AGENT } else { "claude" }
 if ($Batch -eq "--batch") {  # varda non-interactive run: the prompt arrives on stdin
     $prompt = [Console]::In.ReadToEnd()
     if ($agent -eq "codex") { $prompt | codex exec --cd $Project --sandbox danger-full-access --skip-git-repo-check - }
@@ -96,7 +96,7 @@ $prompt = ""
 if ($env:VARDA_PROMPT_FILE -and (Test-Path $env:VARDA_PROMPT_FILE)) { $prompt = Get-Content -Raw $env:VARDA_PROMPT_FILE }
 # The session ends with the agent: quitting claude/codex closes the box (--agent sh for a shell).
 if ($agent -eq "sh") { & powershell.exe -NoLogo -NoProfile; exit $LASTEXITCODE }
-if ($env:VNIL_CONTINUE) {
+if ($env:VSH_CONTINUE) {
     # Continue only when there is a conversation to continue; otherwise start the task afresh.
     $slug = $Project -replace '[^a-zA-Z0-9]', '-'
     if ($agent -eq "codex") {

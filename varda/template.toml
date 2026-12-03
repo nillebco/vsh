@@ -1,7 +1,7 @@
 # Rendered by `@NAME@ render` (also run by setup and install.sh) into a managed block of ~/.varda/config.toml;
 # a copy is kept in ~/.config/@NAME@/varda.toml. Edit varda/template.toml (or varda/extra.toml in a fork), not the block.
 #
-# One agent, two boxes; the box sets the mode (VNIL_MODE), so a task moves between them with
+# One agent, two boxes; the box sets the mode (VSH_MODE), so a task moves between them with
 # `@NAME@ dev --id N` / `@NAME@ infra --id N` and keeps its conversation:
 #   @NAME@-dev    DEV egress (PyPI, GitHub fetch), NO cloud and NO git credentials
 #   @NAME@-infra  NO internet but the model APIs; Google Cloud through gcp-broker
@@ -19,7 +19,7 @@ mounts = @MOUNTS@
 egress = @DEV_EGRESS@
 
 [sandboxes.@NAME@-dev.env]
-VNIL_MODE = "dev"
+VSH_MODE = "dev"
 GIT_AUTHOR_NAME = "@GIT_NAME@"
 GIT_AUTHOR_EMAIL = "@GIT_EMAIL@"
 GIT_COMMITTER_NAME = "@GIT_NAME@"
@@ -32,7 +32,7 @@ mounts = @MOUNTS@
 egress = @INFRA_EGRESS@
 
 [sandboxes.@NAME@-infra.env]
-VNIL_MODE = "infra"
+VSH_MODE = "infra"
 GIT_AUTHOR_NAME = "@GIT_NAME@"
 GIT_AUTHOR_EMAIL = "@GIT_EMAIL@"
 GIT_COMMITTER_NAME = "@GIT_NAME@"
@@ -47,7 +47,7 @@ mounts = @MOUNTS@
 egress = @OFFICE_EGRESS@
 
 [sandboxes.@NAME@-office.env]
-VNIL_MODE = "office"
+VSH_MODE = "office"
 GIT_AUTHOR_NAME = "@GIT_NAME@"
 GIT_AUTHOR_EMAIL = "@GIT_EMAIL@"
 GIT_COMMITTER_NAME = "@GIT_NAME@"
@@ -59,8 +59,8 @@ GIT_COMMITTER_EMAIL = "@GIT_EMAIL@"
 kind = "acp"
 command = "sh"
 interactive_command = "sh"
-interactive_args = ["-c", "exec /opt/vnil/start.sh {project}"]
-args = ["-c", "exec /opt/vnil/start.sh {project} --batch"]
+interactive_args = ["-c", "exec /opt/vsh/start.sh {project}"]
+args = ["-c", "exec /opt/vsh/start.sh {project} --batch"]
 
 [agents.@NAME@.env]
 # Mounted from ~/.local/state/@NAME@/ (shared by both boxes): conversations survive a session
@@ -71,7 +71,7 @@ IS_SANDBOX = "1"
 
 # Credential commands run on the host, with the environment `@NAME@` exported for this session:
 # its broker, the agent to start, whether to continue the last conversation. A fork's extras can
-# gate a credential on the mode: `if [ "${VNIL_MODE:-}" = dev ]; then …; fi`. A command must
+# gate a credential on the mode: `if [ "${VSH_MODE:-}" = dev ]; then …; fi`. A command must
 # exit 0 even when it prints nothing (`optional` allows empty output, not a failure): no `test … && …`.
 [[agents.@NAME@.credentials]]
 command = 'if [ -n "${GCP_BROKER_PORT:-}" ]; then printf "http://host.microsandbox.internal:%s/mcp" "$GCP_BROKER_PORT"; fi'
@@ -82,18 +82,18 @@ command = 'if [ -f "${GCP_BROKER_TOKEN_FILE:-/nonexistent}" ]; then cat "$GCP_BR
 env = "GCP_BROKER_TOKEN"
 optional = true
 [[agents.@NAME@.credentials]]
-command = 'printf %s "${VNIL_AGENT:-claude}"'
-env = "VNIL_AGENT"
+command = 'printf %s "${VSH_AGENT:-claude}"'
+env = "VSH_AGENT"
 [[agents.@NAME@.credentials]]
-command = 'if [ -n "${VNIL_CONTINUE:-}" ]; then printf 1; fi'
-env = "VNIL_CONTINUE"
+command = 'if [ -n "${VSH_CONTINUE:-}" ]; then printf 1; fi'
+env = "VSH_CONTINUE"
 optional = true
 # The project's env (projects/<repo>.toml, secrets read from Proton Pass on the host), as shell
 # exports, base64: start.sh exports them for the agent. Like every credential, varda stages it
 # in the box for that session only (never in the repo or the persisted agent home).
 [[agents.@NAME@.credentials]]
-command = 'if [ -f "${VNIL_ENV_FILE:-/nonexistent}" ]; then base64 -i "$VNIL_ENV_FILE" | tr -d "\\n"; fi'
-env = "VNIL_ENV_B64"
+command = 'if [ -f "${VSH_ENV_FILE:-/nonexistent}" ]; then base64 -i "$VSH_ENV_FILE" | tr -d "\\n"; fi'
+env = "VSH_ENV_B64"
 optional = true
 [[agents.@NAME@.credentials]]
 command = '@CLAUDE_TOKEN_CMD@'

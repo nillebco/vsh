@@ -1,13 +1,13 @@
 #!/bin/sh
-# Runs INSIDE the box (mounted read-only at /opt/vnil). The box's VNIL_MODE (dev or infra) says
+# Runs INSIDE the box (mounted read-only at /opt/vsh). The box's VSH_MODE (dev or infra) says
 # what it is; this wires the session's gcp-broker as an MCP server (git in both modes, Google
-# Cloud in infra), then starts the agent picked by VNIL_AGENT: claude (default), codex or sh.
-# VNIL_CONTINUE=1 continues the repo's last conversation (a task moved from the other box).
+# Cloud in infra), then starts the agent picked by VSH_AGENT: claude (default), codex or sh.
+# VSH_CONTINUE=1 continues the repo's last conversation (a task moved from the other box).
 #
 #   start.sh PROJECT [--batch]
 set -u
 project="$1"; batch="${2:-}"
-mode="${VNIL_MODE:-dev}"
+mode="${VSH_MODE:-dev}"
 
 CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR:-/opt/claude-home}"
 CODEX_HOME="${CODEX_HOME:-/opt/codex-home}"
@@ -34,7 +34,7 @@ else
   where="the dev box: PyPI and GitHub (fetch) are reachable; no cloud access. For Google Cloud work the human moves this task to the infra box."
 fi
 cat > "$CLAUDE_CONFIG_DIR/CLAUDE.md" <<EOF
-# vnil box
+# vsh box
 
 You run in $where
 
@@ -44,21 +44,21 @@ git_push publishes one branch and never main/master/release/*: work on a feature
 ask the human to open the PR.
 EOF
 # The profile's extra mounts (knowledge bases, vaults…): tell the agent they exist.
-extra="$(for d in /opt/*/; do case "$d" in /opt/vnil/|/opt/claude-home/|/opt/codex-home/) ;; *) printf '%s ' "${d%/}";; esac; done)"
+extra="$(for d in /opt/*/; do case "$d" in /opt/vsh/|/opt/claude-home/|/opt/codex-home/) ;; *) printf '%s ' "${d%/}";; esac; done)"
 [ -n "$extra" ] && printf '\nAlso mounted (shared with the host, read them for context): %s\n' "$extra" >> "$CLAUDE_CONFIG_DIR/CLAUDE.md"
 # Skills shipped by a mounted folder (<mount>/.claude/skills/<name>/SKILL.md) load in every session,
 # whatever the project: copies in the agent home, refreshed each start (the last set is removed).
 skills="$CLAUDE_CONFIG_DIR/skills"
 mkdir -p "$skills"
-[ -f "$skills/.vnil-mounted" ] && while read -r name; do rm -rf "${skills:?}/$name"; done < "$skills/.vnil-mounted"
-: > "$skills/.vnil-mounted"
+[ -f "$skills/.vsh-mounted" ] && while read -r name; do rm -rf "${skills:?}/$name"; done < "$skills/.vsh-mounted"
+: > "$skills/.vsh-mounted"
 for d in $extra; do
   for s in "$d"/.claude/skills/*/; do
     name="$(basename "$s")"
-    [ -f "$s/SKILL.md" ] && [ ! -e "$skills/$name" ] && cp -R "$s" "$skills/$name" && echo "$name" >> "$skills/.vnil-mounted"
+    [ -f "$s/SKILL.md" ] && [ ! -e "$skills/$name" ] && cp -R "$s" "$skills/$name" && echo "$name" >> "$skills/.vsh-mounted"
   done
 done
-[ -s "$skills/.vnil-mounted" ] && echo "vnil: skills from the mounted folders: $(tr '\n' ' ' < "$skills/.vnil-mounted")" >&2
+[ -s "$skills/.vsh-mounted" ] && echo "vsh: skills from the mounted folders: $(tr '\n' ' ' < "$skills/.vsh-mounted")" >&2
 [ "$mode" = office ] && printf '\nIn this office box git_push may also publish main (fast-forward only): the repo is\nmeant to be published directly, after the human confirms. git_fetch and rebase first.\n' >> "$CLAUDE_CONFIG_DIR/CLAUDE.md"
 cp "$CLAUDE_CONFIG_DIR/CLAUDE.md" "$CODEX_HOME/AGENTS.md"
 
@@ -67,28 +67,28 @@ sed -i '/^\[mcp_servers\.gcp\]$/,/^bearer_token_env_var/d' "$cfg"
 if [ -n "${GCP_BROKER_URL:-}" ] && [ -n "${GCP_BROKER_TOKEN:-}" ]; then
   claude mcp add --scope user --transport http gcp "$GCP_BROKER_URL" \
     --header "Authorization: Bearer $GCP_BROKER_TOKEN" >/dev/null 2>&1 \
-    || echo "vnil: could not register the gcp broker with claude" >&2
+    || echo "vsh: could not register the gcp broker with claude" >&2
   printf '\n[mcp_servers.gcp]\nurl = "%s"\nbearer_token_env_var = "GCP_BROKER_TOKEN"\n' "$GCP_BROKER_URL" >> "$cfg"
   if [ "$mode" = infra ]; then
-    echo "vnil: infra box; Google Cloud and git through the gcp broker ($GCP_BROKER_URL)" >&2
+    echo "vsh: infra box; Google Cloud and git through the gcp broker ($GCP_BROKER_URL)" >&2
   elif [ "$mode" = office ]; then
-    echo "vnil: office box; picked Google Drive files and git through the broker ($GCP_BROKER_URL)" >&2
+    echo "vsh: office box; picked Google Drive files and git through the broker ($GCP_BROKER_URL)" >&2
   else
-    echo "vnil: dev box; git fetch/pull/push through the broker ($GCP_BROKER_URL)" >&2
+    echo "vsh: dev box; git fetch/pull/push through the broker ($GCP_BROKER_URL)" >&2
   fi
 else
-  echo "vnil: $mode box without a broker (no git push, no cloud): start sessions with the vnil command" >&2
+  echo "vsh: $mode box without a broker (no git push, no cloud): start sessions with the vsh command" >&2
 fi
 
 # The project's env (secrets included), resolved on the host for this session only.
-if [ -n "${VNIL_ENV_B64:-}" ]; then
-  eval "$(printf %s "$VNIL_ENV_B64" | base64 -d)"
-  echo "vnil: project env: $(printf %s "$VNIL_ENV_B64" | base64 -d | sed -n 's/^export \([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' | tr '\n' ' ')" >&2
+if [ -n "${VSH_ENV_B64:-}" ]; then
+  eval "$(printf %s "$VSH_ENV_B64" | base64 -d)"
+  echo "vsh: project env: $(printf %s "$VSH_ENV_B64" | base64 -d | sed -n 's/^export \([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' | tr '\n' ' ')" >&2
 fi
-unset VNIL_ENV_B64
+unset VSH_ENV_B64
 
 cd "$project" || exit 1
-agent="${VNIL_AGENT:-claude}"
+agent="${VSH_AGENT:-claude}"
 if [ "$batch" = --batch ]; then  # varda non-interactive run: the prompt arrives on stdin
   case "$agent" in
     codex) exec codex exec --cd "$project" --sandbox danger-full-access --skip-git-repo-check - ;;
@@ -99,20 +99,20 @@ prompt=""
 [ -n "${VARDA_PROMPT_FILE:-}" ] && [ -f "$VARDA_PROMPT_FILE" ] && prompt="$(cat "$VARDA_PROMPT_FILE")"
 # The session ends with the agent: quitting claude/codex closes the box (--agent sh for a shell).
 [ "$agent" = sh ] && exec sh
-if [ -n "${VNIL_CONTINUE:-}" ]; then
+if [ -n "${VSH_CONTINUE:-}" ]; then
   # Continue only when there is a conversation to continue; otherwise start the task afresh.
   slug="$(printf %s "$project" | tr '/.' '--')"
   case "$agent" in
     codex) if [ -n "$(ls -A "$CODEX_HOME/sessions" 2>/dev/null)" ]; then
-             echo "vnil: continuing the last codex conversation" >&2
+             echo "vsh: continuing the last codex conversation" >&2
              exec codex resume --last --dangerously-bypass-approvals-and-sandbox -C "$project"
            fi ;;
     *)     if ls "$CLAUDE_CONFIG_DIR/projects/$slug"/*.jsonl >/dev/null 2>&1; then
-             echo "vnil: continuing the last conversation in $project" >&2
+             echo "vsh: continuing the last conversation in $project" >&2
              exec claude --continue --permission-mode bypassPermissions
            fi ;;
   esac
-  echo "vnil: no earlier conversation for $project here: starting the task afresh" >&2
+  echo "vsh: no earlier conversation for $project here: starting the task afresh" >&2
 fi
 case "$agent" in
   codex) exec codex --no-daemon --dangerously-bypass-approvals-and-sandbox -C "$project" ${prompt:+"$prompt"} ;;

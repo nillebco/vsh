@@ -1,6 +1,6 @@
-# The vnil box: claude + codex, git + gh, python via uv. No gcloud or terraform: in the
+# The vsh box: claude + codex, git + gh, python via uv. No gcloud or terraform: in the
 # infra box Google Cloud goes through gcp-broker on the host.
-#   vnil image   (docker build + docker save | msb image load)
+#   vsh image   (docker build + docker save | msb image load)
 FROM node:22-bookworm
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
