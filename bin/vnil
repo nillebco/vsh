@@ -180,28 +180,33 @@ def render() -> Path:
     if leftover:
         die(f"template has unknown placeholders: {', '.join(sorted(set(leftover)))}")
     CONF.mkdir(parents=True, exist_ok=True, mode=0o700)
-    target = CONF / "varda.toml"
+    target = CONF / "varda.toml"  # the rendered copy, for reading; varda reads the block below
     target.write_text(text)
-    ensure_include(target)
-    say(f"varda sandboxes {NAME}-dev / {NAME}-infra -> {target}")
+    install_block(text)
+    say(f"varda sandboxes and agents {NAME}-dev / {NAME}-infra -> {VARDA_CONFIG} (managed block)")
     return target
 
 
-def ensure_include(fragment: Path) -> None:
+BLOCK_BEGIN = f"# >>> {NAME}: managed by `{NAME} render`, edits here are overwritten >>>"
+BLOCK_END = f"# <<< {NAME} <<<"
+
+
+def install_block(text: str) -> None:
+    """Write the rendered config into the central varda config. varda refuses agents whose
+    credentials come from an included fragment, so the block cannot live in an include."""
     if not VARDA_CONFIG.exists():
         die(f"no varda config at {VARDA_CONFIG}: run `varda` once, or set VARDA_CONFIG")
-    text = VARDA_CONFIG.read_text()
-    entry = json.dumps(str(fragment))
-    if entry in text:
-        return
-    shutil.copy(VARDA_CONFIG, VARDA_CONFIG.with_name(VARDA_CONFIG.name + f".bak-{NAME}-{time.strftime('%Y%m%d-%H%M%S')}"))
-    match = re.search(r"^include\s*=\s*\[", text, re.M)
-    if match:  # fragments without routes: position in the list does not matter, first is safe
-        text = text[: match.end()] + f"\n  {entry}," + text[match.end():]
+    old = VARDA_CONFIG.read_text()
+    new = re.sub(rf'\n\s*{re.escape(json.dumps(str(CONF / "varda.toml")))},?', "", old)  # earlier versions included it
+    block = f"{BLOCK_BEGIN}\n{text.rstrip()}\n{BLOCK_END}\n"
+    if BLOCK_BEGIN in new and BLOCK_END in new:
+        head, rest = new.split(BLOCK_BEGIN, 1)
+        new = head + block + rest.split(BLOCK_END, 1)[1].lstrip("\n")
     else:
-        text = f"include = [{entry}]\n\n" + text
-    VARDA_CONFIG.write_text(text)
-    say(f"included in {VARDA_CONFIG} (backup next to it)")
+        new = new.rstrip("\n") + "\n\n" + block
+    if new != old:
+        shutil.copy(VARDA_CONFIG, VARDA_CONFIG.with_name(VARDA_CONFIG.name + f".bak-{NAME}-{time.strftime('%Y%m%d-%H%M%S')}"))
+        VARDA_CONFIG.write_text(new)
 
 
 # ---------------------------------------------------------------- sessions
@@ -299,9 +304,8 @@ def doctor() -> int:
         found = shutil.which(tool)
         ok &= bool(found) or tool == "docker"
         print(f"{'ok ' if found else '-- '} {tool:10} {found or 'missing'}")
-    fragment = CONF / "varda.toml"
-    included = VARDA_CONFIG.exists() and str(fragment) in VARDA_CONFIG.read_text()
-    print(f"{'ok ' if included else '-- '} varda      {fragment} {'included' if included else f'not included: run {NAME} setup'}")
+    included = VARDA_CONFIG.exists() and BLOCK_BEGIN in VARDA_CONFIG.read_text()
+    print(f"{'ok ' if included else '-- '} varda      {VARDA_CONFIG} {'has the ' + NAME + ' block' if included else f'has no {NAME} block: run {NAME} setup'}")
     state = read_state()
     print(f"    tenant     default {state.get('default_tenant') or P.get('DEFAULT_TENANT') or '(none)'}; {len(state['repos'])} repo(s) remembered")
     return 0 if ok and included else 1

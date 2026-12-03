@@ -32,7 +32,8 @@ vnil setup you@company.com
 (`~/.config/gcloud-<tenant>`; your usual gcloud setup is untouched). The tenant is named after
 the email's domain (`you@acme.com` → `acme`). Setup then lists the projects the account sees
 (narrow them with `--projects a,b`), writes the gcp-broker tenant and renders the varda
-fragment, included from `~/.varda/config.toml`. Run it once per identity; several tenants stay
+block in `~/.varda/config.toml` (varda only lets the central config give agents
+credentials, so it is written there between markers, not included). Run it once per identity; several tenants stay
 signed in side by side.
 
 ## Use
