@@ -1,0 +1,112 @@
+# Runs INSIDE the Windows box (an MXC processcontainer; this folder is granted read-only). The
+# counterpart of start.sh: wires the session's gcp-broker as an MCP server (git in both modes,
+# Google Cloud in infra), then starts the agent picked by VNIL_AGENT: claude (default), codex or sh
+# (a PowerShell prompt). VNIL_CONTINUE=1 continues the repo's last conversation.
+#
+#   start.ps1 PROJECT [--batch]
+param(
+    [Parameter(Position = 0, Mandatory = $true)] [string]$Project,
+    [Parameter(Position = 1)] [string]$Batch = ""
+)
+$ErrorActionPreference = "Continue"
+$mode = if ($env:VNIL_MODE) { $env:VNIL_MODE } else { "dev" }
+function Say([string]$Msg) { [Console]::Error.WriteLine("vnil: $Msg") }
+
+$claudeHome = $env:CLAUDE_CONFIG_DIR
+$codexHome = $env:CODEX_HOME
+New-Item -ItemType Directory -Force $claudeHome, $codexHome | Out-Null
+# Skip claude's first-run screens; the box is the security boundary.
+$claudeJson = Join-Path $claudeHome ".claude.json"
+if (-not (Test-Path $claudeJson)) {
+    '{"hasCompletedOnboarding":true,"bypassPermissionsModeAccepted":true,"theme":"dark"}' |
+        Set-Content -NoNewline -Encoding ASCII $claudeJson
+}
+if ($env:CODEX_AUTH_B64) {
+    [IO.File]::WriteAllBytes((Join-Path $codexHome "auth.json"), [Convert]::FromBase64String($env:CODEX_AUTH_B64))
+}
+Remove-Item Env:CODEX_AUTH_B64 -ErrorAction SilentlyContinue
+$cfg = Join-Path $codexHome "config.toml"
+if (-not (Test-Path $cfg)) { New-Item -ItemType File $cfg | Out-Null }
+$text = [IO.File]::ReadAllText($cfg)
+$trust = "[projects.'$Project']"
+if (-not $text.Contains($trust)) { $text += "`n$trust`ntrust_level = `"trusted`"`n" }
+
+# What the agent should know about this box (user-level instructions for claude and codex).
+if ($mode -eq "infra") {
+    $where = "the infra box: no internet but the model APIs. Google Cloud only through the gcp MCP tools (no gcloud, bq or terraform credentials here)."
+} else {
+    $where = "the dev box: PyPI and GitHub (fetch) are reachable; no cloud access. For Google Cloud work the human moves this task to the infra box."
+}
+$instructions = @"
+# vnil box
+
+You run in $where
+The box is a Windows processcontainer: the shell is PowerShell (no bash), and only the project,
+the agent homes and the toolchain are visible.
+
+git: the box holds no git credentials. Use the gcp MCP tools git_fetch, git_pull and git_push
+instead of ``git fetch``, ``git pull`` and ``git push``; commit, branch, merge and rebase locally.
+git_push publishes one branch and never main/master/release/*: work on a feature branch and
+ask the human to open the PR.
+"@
+# The profile's extra mounts (knowledge bases, vaults...): tell the agent they exist.
+if ($env:VNIL_MOUNTS) {
+    $instructions += "`nAlso mounted (shared with the host, read them for context): $($env:VNIL_MOUNTS -replace ';', ' ')`n"
+}
+Set-Content -Encoding UTF8 (Join-Path $claudeHome "CLAUDE.md") $instructions
+Set-Content -Encoding UTF8 (Join-Path $codexHome "AGENTS.md") $instructions
+
+# The home persists: drop the last session's broker registration, then add this one's.
+claude mcp remove --scope user gcp *> $null
+$text = [regex]::Replace($text, '(?ms)^\[mcp_servers\.gcp\]\r?\n.*?^bearer_token_env_var[^\n]*\n?', '')
+if ($env:GCP_BROKER_URL -and $env:GCP_BROKER_TOKEN) {
+    claude mcp add --scope user --transport http gcp $env:GCP_BROKER_URL --header "Authorization: Bearer $($env:GCP_BROKER_TOKEN)" *> $null
+    if ($LASTEXITCODE -ne 0) { Say "could not register the gcp broker with claude" }
+    $text += "`n[mcp_servers.gcp]`nurl = `"$($env:GCP_BROKER_URL)`"`nbearer_token_env_var = `"GCP_BROKER_TOKEN`"`n"
+    if ($mode -eq "infra") { Say "infra box; Google Cloud and git through the gcp broker ($($env:GCP_BROKER_URL))" }
+    else { Say "dev box; git fetch/pull/push through the broker ($($env:GCP_BROKER_URL))" }
+} else {
+    Say "$mode box without a broker (no git push, no cloud): start sessions with the vnil command"
+}
+[IO.File]::WriteAllText($cfg, $text)
+
+# The project's env (secrets included), resolved on the host for this session only.
+if ($env:VNIL_ENV_B64) {
+    $vars = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:VNIL_ENV_B64)) | ConvertFrom-Json
+    foreach ($p in $vars.PSObject.Properties) { Set-Item -Path "Env:$($p.Name)" -Value $p.Value }
+    Say "project env: $(@($vars.PSObject.Properties.Name) -join ' ')"
+}
+Remove-Item Env:VNIL_ENV_B64 -ErrorAction SilentlyContinue
+
+Set-Location $Project
+$agent = if ($env:VNIL_AGENT) { $env:VNIL_AGENT } else { "claude" }
+if ($Batch -eq "--batch") {  # varda non-interactive run: the prompt arrives on stdin
+    $prompt = [Console]::In.ReadToEnd()
+    if ($agent -eq "codex") { $prompt | codex exec --cd $Project --sandbox danger-full-access --skip-git-repo-check - }
+    else { $prompt | claude -p --permission-mode bypassPermissions }
+    exit $LASTEXITCODE
+}
+$prompt = ""
+if ($env:VARDA_PROMPT_FILE -and (Test-Path $env:VARDA_PROMPT_FILE)) { $prompt = Get-Content -Raw $env:VARDA_PROMPT_FILE }
+# The session ends with the agent: quitting claude/codex closes the box (--agent sh for a shell).
+if ($agent -eq "sh") { & powershell.exe -NoLogo -NoProfile; exit $LASTEXITCODE }
+if ($env:VNIL_CONTINUE) {
+    # Continue only when there is a conversation to continue; otherwise start the task afresh.
+    $slug = $Project -replace '[^a-zA-Z0-9]', '-'
+    if ($agent -eq "codex") {
+        if (Get-ChildItem -Force (Join-Path $codexHome "sessions") -ErrorAction SilentlyContinue) {
+            Say "continuing the last codex conversation"
+            codex resume --last --dangerously-bypass-approvals-and-sandbox -C $Project
+            exit $LASTEXITCODE
+        }
+    } elseif (Get-ChildItem (Join-Path $claudeHome "projects\$slug\*.jsonl") -ErrorAction SilentlyContinue) {
+        Say "continuing the last conversation in $Project"
+        claude --continue --permission-mode bypassPermissions
+        exit $LASTEXITCODE
+    }
+    Say "no earlier conversation for $Project here: starting the task afresh"
+}
+$promptArgs = @(); if ($prompt) { $promptArgs = @($prompt) }
+if ($agent -eq "codex") { codex --no-daemon --dangerously-bypass-approvals-and-sandbox -C $Project @promptArgs }
+else { claude @promptArgs --permission-mode bypassPermissions }
+exit $LASTEXITCODE

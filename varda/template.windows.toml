@@ -1,0 +1,83 @@
+# Windows: rendered by `@NAME@ render` (also run by setup and install.ps1) into a managed block of
+# %USERPROFILE%\.varda\config.toml; a copy is kept in %USERPROFILE%\.config\@NAME@\varda.toml.
+# Edit varda/template.windows.toml (or varda/extra.windows.toml in a fork), not the block.
+#
+# The Windows counterpart of template.toml: the same agent and the same two boxes, as MXC
+# processcontainers (no admin, Windows 11 build 26100.9711 / 26200.9711 or later) instead of msb
+# microVMs. What differs:
+#   - no image: the boxes run the pinned toolchain (windows/toolchain.toml), granted read-only;
+#   - no path remapping: mounts appear at their host paths;
+#   - credentials are `from_env` only (varda runs `command` credentials with sh): the launcher
+#     resolves each value on the host and sets it for the varda process of that session alone;
+#   - the broker is reached at 127.0.0.1:<port> through varda's egress proxy, so its port is on
+#     the egress list (the msb boxes use the `host` group instead).
+
+[sandboxes.@NAME@-dev]
+primitive = "processcontainer"
+mounts = @MOUNTS@
+egress = @DEV_EGRESS@
+
+[sandboxes.@NAME@-dev.env]
+VNIL_MODE = "dev"
+GIT_AUTHOR_NAME = "@GIT_NAME@"
+GIT_AUTHOR_EMAIL = "@GIT_EMAIL@"
+GIT_COMMITTER_NAME = "@GIT_NAME@"
+GIT_COMMITTER_EMAIL = "@GIT_EMAIL@"
+@TOOLCHAIN_ENV@
+
+[sandboxes.@NAME@-infra]
+primitive = "processcontainer"
+mounts = @MOUNTS@
+egress = @INFRA_EGRESS@
+
+[sandboxes.@NAME@-infra.env]
+VNIL_MODE = "infra"
+GIT_AUTHOR_NAME = "@GIT_NAME@"
+GIT_AUTHOR_EMAIL = "@GIT_EMAIL@"
+GIT_COMMITTER_NAME = "@GIT_NAME@"
+GIT_COMMITTER_EMAIL = "@GIT_EMAIL@"
+@TOOLCHAIN_ENV@
+
+# ---------------------------------------------------------------- the agent
+
+[agents.@NAME@]
+kind = "acp"
+command = '@POWERSHELL@'
+interactive_command = '@POWERSHELL@'
+interactive_args = ["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", '@BOX@\start.ps1', "{project}"]
+args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", '@BOX@\start.ps1', "{project}", "--batch"]
+
+[agents.@NAME@.env]
+# In %USERPROFILE%\.local\state\@NAME@ (shared by both boxes): conversations survive a session and
+# follow a task from one box to the other.
+CLAUDE_CONFIG_DIR = '@AGENT_HOMES@\claude-home'
+CODEX_HOME = '@AGENT_HOMES@\codex-home'
+IS_SANDBOX = "1"
+# The profile's extra mounts (knowledge bases, vaults...), listed in the agent's instructions.
+VNIL_MOUNTS = @EXTRA_MOUNTS@
+
+# Set by `@NAME@` on the host for this session only. An unset from_env credential is skipped,
+# except where noted.
+[[agents.@NAME@.credentials]]
+from_env = "GCP_BROKER_URL"
+env = "GCP_BROKER_URL"
+[[agents.@NAME@.credentials]]
+from_env = "GCP_BROKER_TOKEN"
+env = "GCP_BROKER_TOKEN"
+[[agents.@NAME@.credentials]]
+from_env = "GCP_BROKER_PORT"
+env = "GCP_BROKER_PORT"
+[[agents.@NAME@.credentials]]
+from_env = "VNIL_AGENT"
+env = "VNIL_AGENT"
+[[agents.@NAME@.credentials]]
+from_env = "VNIL_CONTINUE"
+env = "VNIL_CONTINUE"
+# The project's env (projects/<repo>.toml, secrets resolved on the host), as base64 JSON.
+[[agents.@NAME@.credentials]]
+from_env = "VNIL_ENV_B64"
+env = "VNIL_ENV_B64"
+[[agents.@NAME@.credentials]]
+from_env = "CODEX_AUTH_B64"
+env = "CODEX_AUTH_B64"
+@SECRET_CREDENTIALS@

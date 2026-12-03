@@ -1,0 +1,138 @@
+# vnil toolchain for Windows: the processcontainer counterpart of image/Dockerfile.
+#
+# An MXC processcontainer runs HOST binaries, so instead of an image install.ps1 provisions one
+# pinned, versioned folder, granted read-only to the boxes:
+#
+#   %VARDA_HOME%\toolchains\vnil\<toolchain.version>\
+#
+# Every artifact is pinned by version AND hash; the provisioner refuses a mismatch, and a changed
+# pin means a new toolchain.version (a new folder, switched over once complete, so a running
+# session never sees a half-updated one). Shared by vnil and its forks (vadc, ...).
+#
+# Kinds:   zip (extract into dest) | exe (save as dest) | python (`uv python install` into dest)
+# side:    "sandbox" (granted read-only to the boxes, on their PATH) or "host" (the launcher's PATH only)
+# path:    toolchain-relative dirs put on that side's PATH
+# host_fallback: a host tool only installed when it is not on the host PATH already (gcloud, git, gh)
+# Hash sources: github (release asset digest), anthropic (the release manifest.json), computed (no
+# published hash: computed on download, recheck on bump).
+# Pins gathered 2026-12-03, each release at least two weeks old.
+
+[toolchain]
+name = "vnil"
+version = "2026.12.03"
+platform = "windows-x86_64"
+
+# Exported to the boxes. {{TOOLCHAIN}} is the versioned root.
+[toolchain.env]
+UV_PYTHON_INSTALL_DIR = '{{TOOLCHAIN}}\python'
+UV_PYTHON_DOWNLOADS = "never"
+DISABLE_AUTOUPDATER = "1"
+# No Git Bash in the box (the MSYS runtime cannot start in a processcontainer, microsoft/mxc#1061):
+# Claude Code's shell tool is PowerShell.
+CLAUDE_CODE_USE_POWERSHELL_TOOL = "1"
+NODE_USE_ENV_PROXY = "1"
+
+# --- agents ----------------------------------------------------------------------------
+
+[[toolchain.tools]]
+name = "claude"
+version = "2.1.328"
+kind = "exe"
+url = "https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/2.1.328/win32-x64/claude.exe"
+sha256 = "551d573567b46ce78aba1b20beb20ac2494f5f8adffd1b41dfd269a96e1d9839"  # anthropic
+dest = 'bin\claude.exe'
+path = ['bin']
+side = "sandbox"
+
+[[toolchain.tools]]
+name = "codex"
+version = "0.170.0"
+kind = "zip"
+url = "https://github.com/openai/codex/releases/download/rust-v0.170.0/codex-x86_64-pc-windows-msvc.exe.zip"
+sha256 = "b1634415b6ecb87fea80691580dfe49f83fd46f0ad93f128ba029604d7faa158"  # github
+dest = 'codex'
+path = ['codex']
+side = "sandbox"
+# The zip holds codex-x86_64-pc-windows-msvc.exe; the provisioner copies it to codex.exe.
+rename = { from = 'codex-x86_64-pc-windows-msvc.exe', to = 'codex.exe' }
+
+# --- source control, python ------------------------------------------------------------
+
+[[toolchain.tools]]
+name = "mingit"
+version = "2.56.0.2"
+kind = "zip"
+url = "https://github.com/git-for-windows/git/releases/download/v2.56.0.windows.2/MinGit-2.56.0.2-64-bit.zip"
+sha256 = "da35e72aa21c005a5a0d298cfbae110bc1609a815730ea0dde84b01a1b3cd3be"  # github
+dest = 'git'
+path = ['git\cmd']
+side = "sandbox"
+
+[[toolchain.tools]]
+name = "uv"
+version = "0.13.7"
+kind = "zip"
+url = "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-x86_64-pc-windows-msvc.zip"
+sha256 = "0cdc5b38fe5a8168ed6a25814f5ba43c21d313dd3187314fccb37b7cec46e021"  # github
+dest = 'bin'
+path = ['bin']
+side = "sandbox"
+
+[[toolchain.tools]]
+name = "python"
+version = "3.13.15"
+kind = "python"
+dest = 'python'
+side = "sandbox"
+# Seeded so `uv run` in a box never downloads an interpreter; hash checked by uv.
+
+# --- host side -------------------------------------------------------------------------
+
+[[toolchain.tools]]
+name = "gcloud"
+version = "593.0.0"
+kind = "zip"
+url = "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-593.0.0-windows-x86_64.zip"
+sha256 = "8fbdc9d644ffdd25a7f515c2643edc87100d3d48be9d3aa635454f6d7fb6a53c"  # computed
+dest = 'host'
+path = ['host\google-cloud-sdk\bin']
+side = "host"
+host_fallback = "gcloud"
+# Bundles its own Python. For gcp-broker and `vnil setup` (each tenant gets its own CLOUDSDK_CONFIG).
+
+[[toolchain.tools]]
+name = "host-git"
+version = "2.56.0.2"
+kind = "zip"
+url = "https://github.com/git-for-windows/git/releases/download/v2.56.0.windows.2/MinGit-2.56.0.2-64-bit.zip"
+sha256 = "da35e72aa21c005a5a0d298cfbae110bc1609a815730ea0dde84b01a1b3cd3be"  # github
+dest = 'host\git'
+path = ['host\git\cmd']
+side = "host"
+host_fallback = "git"
+# The broker's git fetch/pull/push, with the host's credential helper. Your Git for Windows wins.
+
+[[toolchain.tools]]
+name = "gh"
+version = "2.102.0"
+kind = "zip"
+url = "https://github.com/cli/cli/releases/download/v2.102.0/gh_2.102.0_windows_amd64.zip"
+sha256 = "ae64e556ecc240b200f7eba60d550e4bb60d78e860e69dd88c449405b86067f4"  # github
+dest = 'host\gh'
+path = ['host\gh\bin']
+side = "host"
+host_fallback = "gh"
+# The broker's PR tools (gh_pr_*), with your `gh auth login`.
+
+[[toolchain.tools]]
+name = "pass-cli"
+version = "2.7.0"
+kind = "zip"
+url = "https://proton.me/download/pass-cli/2.7.0/pass-cli-windows-x86_64.zip"
+sha256 = "c752af109dbda98ad154dfcdb40e8e43f1a38bc37de224b6182647b625290bb7"  # computed
+dest = 'host\bin'
+path = ['host\bin']
+side = "host"
+host_fallback = "pass-cli"
+optional = true
+# pass:// values in projects/<repo>.toml. Sign in once: `pass-cli login`.

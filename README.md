@@ -61,10 +61,40 @@ gcp-broker policy approve --repo .     # shows the diff to the approved copy, as
 Read tools are on by default. Write tools are off unless the policy enables them, and each one is
 limited to an `allow_list` of services, jobs, images or Terraform directories.
 
+## Windows
+
+The same two boxes, as [MXC processcontainers](https://github.com/microsoft/mxc) (no admin
+rights, no Docker, no msb). Needs Windows 11 24H2/25H2 at build **26100.9711 / 26200.9711** or
+later; nothing else: install.ps1 fetches the rest, pinned by version and sha256.
+
+```powershell
+git clone https://github.com/nillebco/vnil; cd vnil
+powershell -ExecutionPolicy Bypass -File .\install.ps1 you@company.com
+# new window:
+cd C:\src\my-service; vnil dev "add retries"
+```
+
+`install.ps1` provisions the toolchain (`windows\toolchain.toml`: claude, codex, MinGit, uv and
+Python for the boxes; gcloud, git and gh for the host when you have none), installs varda and
+gcp-broker, puts the `vnil` command on your PATH, renders the varda block, asks once for the
+Claude token (`claude setup-token`) and runs `vnil setup` for the email. Rerun it after a pull.
+
+What differs from macOS:
+
+- no image: the boxes run the toolchain folder, granted read-only (`vnil image` re-provisions it);
+- mounts keep their host paths (a profile mount's `/opt/...` target is dropped; one missing on
+  this machine is skipped);
+- varda takes Windows credentials `from_env` only, so secrets are stored per user with DPAPI:
+  `vnil secret set CLAUDE_CODE_OAUTH_TOKEN`, and the profile's `SECRETS`; `varda/extra.toml`
+  (sh credential commands) is not used, `varda/extra.windows.toml` is;
+- the box shell is PowerShell (Git Bash cannot start in a processcontainer): Claude Code runs
+  with its PowerShell tool;
+- broker approvals open the web page in your default browser.
+
 ## Make it yours (fork)
 
 Everything specific lives in `profile.env` (name, image, extra mounts and egress, aliases,
-default tenant). A fork can add:
+default tenant, Windows secrets). A fork can add:
 
 - `tenants/*.yaml`: gcp-broker tenants installed by `install.sh` (no `setup` needed);
 - `varda/extra.toml`: appended to the rendered fragment (more credentials, env, …);

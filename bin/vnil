@@ -187,6 +187,9 @@ def toolchain() -> dict:
     return json.loads((base / current.read_text(encoding="utf-8").strip() / "toolchain.json").read_text(encoding="utf-8"))
 
 
+EXTRA_MOUNTS: list[str] = []  # Windows: the profile's mounts, listed for the agent by start.ps1
+
+
 def windows_mounts() -> list[str]:
     """processcontainer mounts are host paths, seen at the same path inside: no /opt/... targets.
     A profile mount keeps its mode; one missing on this machine is left out."""
@@ -200,6 +203,7 @@ def windows_mounts() -> list[str]:
         path = Path(host).expanduser()
         if path.is_dir():
             out.append(f"{path}:{mode}")
+            EXTRA_MOUNTS.append(str(path))
         else:
             say(f"mount {path} skipped: not on this machine")
     return out
@@ -249,6 +253,7 @@ def windows_values() -> dict[str, str]:
         "POWERSHELL": rf"{system}\System32\WindowsPowerShell\v1.0\powershell.exe",
         "BOX": str(SHARE / "box"),
         "AGENT_HOMES": str(AGENT_HOMES),
+        "EXTRA_MOUNTS": json.dumps(";".join(EXTRA_MOUNTS)),
         "DEV_EGRESS": json.dumps([broker] + DEV_HOSTS + MODEL_HOSTS + P.get("DEV_EGRESS", "").split()),
         "INFRA_EGRESS": json.dumps([broker] + MODEL_HOSTS + P.get("INFRA_EGRESS", "").split()),
     }
