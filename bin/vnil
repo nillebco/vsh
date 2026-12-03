@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
-"""vnil — varda sessions in two boxes: dev (PyPI + GitHub, no cloud) and infra (Google Cloud
-through gcp-broker, no internet). Runs from the installed copy (~/.local/share/<NAME>), never
-from a checkout a box can write.
+"""vnil — varda sessions in two boxes: dev (PyPI + GitHub fetch, no cloud) and infra (Google
+Cloud through gcp-broker, no internet). Both get a per-session gcp-broker on the host that does
+git fetch/pull/push with your credentials, so no box holds a token. Runs from the installed copy
+(~/.local/share/<NAME>), never from a checkout a box can write.
 
   vnil setup EMAIL [--tenant NAME] [--projects a,b] [--regions r1,r2] [--default]
-  vnil dev   [--agent claude|codex|sh] [--egress h1,h2] ["task"] ["description"]
-  vnil infra [--tenant NAME] [--agent claude|codex|sh] [--egress h1,h2] ["task"] ["description"]
-  vnil image                       build the box image and load it into msb
-  vnil doctor                      check the host side
-  vnil "task"                      = the profile's DEFAULT_MODE
+  vnil [session] dev   [options] ["task"] ["description"]
+  vnil [session] infra [--tenant NAME] [options] ["task"] ["description"]
+  vnil [session] dev|infra --id N     move task N to that box (same repo, same conversation) and resume it
+  vnil "task"                         = the profile's DEFAULT_MODE
+  vnil image                          build the box image and load it into msb
+  vnil doctor                         check the host side
+
+  options: --agent claude|codex|sh   --egress h1,h2 (extra hosts for this session)
 """
 
 from __future__ import annotations
@@ -142,8 +146,15 @@ def git_identity() -> tuple[str, str]:
     return P.get("GIT_NAME") or cfg("user.name"), P.get("GIT_EMAIL") or cfg("user.email")
 
 
+AGENT_HOMES = HOME / ".local" / "state" / NAME
+
+
 def mounts() -> list[str]:
-    out = [f"{SHARE / 'box'}:/opt/vnil:ro"]
+    for home in ("claude-home", "codex-home"):
+        (AGENT_HOMES / home).mkdir(parents=True, exist_ok=True, mode=0o700)
+    out = [f"{SHARE / 'box'}:/opt/vnil:ro",
+           f"{AGENT_HOMES / 'claude-home'}:/opt/claude-home:rw",
+           f"{AGENT_HOMES / 'codex-home'}:/opt/codex-home:rw"]
     for spec in P.get("MOUNTS", "").split():
         host, _, rest = spec.partition(":")
         out.append(f"{Path(host).expanduser()}:{rest}")
@@ -164,14 +175,12 @@ def render() -> Path:
         "NAME": NAME,
         "IMAGE": P.get("IMAGE", "vnil-agents:latest"),
         "HOME": str(HOME),
-        "DEV_MOUNTS": json.dumps(mounts()),
-        "INFRA_MOUNTS": json.dumps(mounts()),
-        "DEV_EGRESS": json.dumps(DEV_HOSTS + MODEL_HOSTS + P.get("DEV_EGRESS", "").split()),
+        "MOUNTS": json.dumps(mounts()),
+        "DEV_EGRESS": json.dumps(["host"] + DEV_HOSTS + MODEL_HOSTS + P.get("DEV_EGRESS", "").split()),
         "INFRA_EGRESS": json.dumps(["host"] + MODEL_HOSTS + P.get("INFRA_EGRESS", "").split()),
         "GIT_NAME": toml_str(name),
         "GIT_EMAIL": toml_str(email),
         # single-quoted TOML strings: a command must not contain a quote
-        "GITHUB_TOKEN_CMD": (P.get("GITHUB_TOKEN_CMD") or "true").replace("'", ""),
         "CLAUDE_TOKEN_CMD": (P.get("CLAUDE_TOKEN_CMD") or "true").replace("'", ""),
     }
     for key, value in values.items():
@@ -183,7 +192,7 @@ def render() -> Path:
     target = CONF / "varda.toml"  # the rendered copy, for reading; varda reads the block below
     target.write_text(text)
     install_block(text)
-    say(f"varda sandboxes and agents {NAME}-dev / {NAME}-infra -> {VARDA_CONFIG} (managed block)")
+    say(f"varda agent {NAME}, sandboxes {NAME}-dev / {NAME}-infra -> {VARDA_CONFIG} (managed block)")
     return target
 
 
@@ -212,20 +221,6 @@ def install_block(text: str) -> None:
 # ---------------------------------------------------------------- sessions
 
 
-def varda_task(mode: str, task: str, repo: Path, description: str | None = None) -> int:
-    egress = os.environ.get("VNIL_EGRESS", "")
-    return subprocess.call(["varda", "task", "add", task, *([description] if description else []),
-                            *(["--egress", egress] if egress else []),
-                            "--project", str(repo), "--agent", f"{NAME}-{mode}",
-                            "--sandbox", f"{NAME}-{mode}", "--exec", "--interactive", "--reuse"])
-
-
-def dev(task: str | None, description: str | None = None) -> int:
-    repo = repo_root()
-    say(f"dev box: {repo} | PyPI + GitHub, no cloud credentials")
-    return varda_task("dev", task or f"{NAME} dev", repo, description)
-
-
 def approved_policy(repo: Path) -> Path:
     origin = subprocess.run(["git", "-C", str(repo), "remote", "get-url", "origin"], capture_output=True, text=True)
     stem = Path(origin.stdout.strip().rstrip("/")).stem if origin.returncode == 0 else repo.name
@@ -238,22 +233,47 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
-def infra(tenant: str | None, task: str | None, description: str | None = None) -> int:
-    repo = repo_root()
+def task_file(task_id: str) -> tuple[Path, dict[str, str]]:
+    out = subprocess.run(["varda", "task", "resolve", task_id], capture_output=True, text=True)
+    if out.returncode != 0 or not out.stdout.strip():
+        die(f"no task {task_id} (see: varda task list)")
+    path = Path(out.stdout.strip())
+    front = path.read_text().split("---", 2)[1] if path.read_text().startswith("---") else ""
+    fields = dict(re.findall(r"^(\w+):[ \t]*(.*)$", front, re.M))
+    return path, fields
+
+
+def session(mode: str, tenant: str | None, task: str | None, description: str | None, task_id: str | None) -> int:
+    """Start this session's broker, then run (or, with --id, move and resume) the task in the box."""
+    if task_id:
+        _, fields = task_file(task_id)
+        if not fields.get("project"):
+            die(f"task {task_id} has no project")
+        repo = Path(fields["project"])
+        if fields.get("assignee") != NAME:  # e.g. a task started by another launcher
+            moved = subprocess.run(["varda", "task", "update", task_id, "--set-agent", NAME, "--project", str(repo),
+                                    "--yes"], capture_output=True, text=True)
+            if moved.returncode != 0:
+                die(f"cannot assign task {task_id} to {NAME}: {moved.stderr.strip()}")
+    else:
+        repo = repo_root()
     state = read_state()
-    tenant = tenant or state["repos"].get(str(repo)) or state.get("default_tenant") or P.get("DEFAULT_TENANT")
-    if not tenant:
-        die(f"no tenant: run `{NAME} setup you@company.com` first, or pass --tenant")
+    if mode == "infra":
+        tenant = tenant or state["repos"].get(str(repo)) or state.get("default_tenant") or P.get("DEFAULT_TENANT")
+        if not tenant:
+            die(f"no tenant: run `{NAME} setup you@company.com` first, or pass --tenant")
+    elif tenant:
+        die("--tenant is for infra: the dev box has no cloud access")
     if shutil.which("gcp-broker") is None:
         die("gcp-broker is not installed (install.sh installs it)")
-    if subprocess.call(["gcp-broker", "status", "--tenant", tenant]) != 0:
-        die(f"tenant {tenant} cannot mint a token; rerun `{NAME} setup <email>`")
-    state["repos"][str(repo)] = tenant
-    write_state(state)
-    policy = approved_policy(repo)
-    if not policy.exists():
-        say(f"no approved policy for this repo: read tools only. Writes: commit a broker.yaml, then "
-            f"`gcp-broker policy approve --repo {repo}`")
+    if tenant:
+        if subprocess.call(["gcp-broker", "status", "--tenant", tenant]) != 0:
+            die(f"tenant {tenant} cannot mint a token; rerun `{NAME} setup <email>`")
+        state["repos"][str(repo)] = tenant
+        write_state(state)
+        if not approved_policy(repo).exists():
+            say(f"no approved policy for this repo: read tools and git only. Deploys: commit a broker.yaml, "
+                f"then `gcp-broker policy approve --repo {repo}`")
 
     sessions = HOME / ".local" / "state" / "gcp-broker" / "sessions"
     sessions.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -263,7 +283,8 @@ def infra(tenant: str | None, task: str | None, description: str | None = None) 
     os.write(fd, token.encode())
     os.close(fd)
     log = open(sessions / f"broker-{port}.log", "w")
-    broker = subprocess.Popen(["gcp-broker", "serve", "--tenant", tenant, "--repo", str(repo), "--port", str(port)],
+    scope = ["--tenant", tenant] if tenant else ["--git-only"]
+    broker = subprocess.Popen(["gcp-broker", "serve", *scope, "--repo", str(repo), "--port", str(port)],
                               env=os.environ | {"GCP_BROKER_BEARER_TOKEN": token}, stdout=log, stderr=log)
     try:
         for _ in range(100):
@@ -275,9 +296,22 @@ def infra(tenant: str | None, task: str | None, description: str | None = None) 
             time.sleep(0.1)
         else:
             die(f"the broker did not start, see {log.name}")
-        say(f"infra box: {repo} | tenant {tenant}, gcp-broker on 127.0.0.1:{port} (log {log.name})")
-        os.environ.update(GCP_BROKER_PORT=str(port), GCP_BROKER_TOKEN_FILE=token_file)
-        return varda_task("infra", task or f"{NAME} infra", repo, description)
+        what = f"tenant {tenant} + git" if tenant else "git only"
+        say(f"{mode} box: {repo} | gcp-broker ({what}) on 127.0.0.1:{port} (log {log.name})")
+        os.environ.update(GCP_BROKER_PORT=str(port), GCP_BROKER_TOKEN_FILE=token_file, VNIL_MODE=mode)
+        sandbox = f"{NAME}-{mode}"
+        if task_id:
+            current = fields.get("sandbox", "")
+            if current != sandbox:
+                if subprocess.call(["varda", "task", "set-sandbox", sandbox, task_id], stdout=subprocess.DEVNULL) != 0:
+                    die(f"cannot move task {task_id} to {sandbox}")
+                say(f"task {task_id} moves from {current or '(route default)'} to {sandbox} (same repo, same conversation)")
+            os.environ["VNIL_CONTINUE"] = "1"
+            return subprocess.call(["varda", "task", "resume", "--interactive", "--fresh", task_id])
+        egress = os.environ.get("VNIL_EGRESS", "")
+        return subprocess.call(["varda", "task", "add", task or f"{NAME} {mode}", *([description] if description else []),
+                                *(["--egress", egress] if egress else []), "--project", str(repo), "--agent", NAME,
+                                "--sandbox", sandbox, "--exec", "--interactive", "--reuse"])
     finally:
         broker.terminate()
         try:
@@ -329,6 +363,10 @@ def take(args: list[str], *flags: str) -> str | None:
 def main(argv: list[str]) -> int:
     args = list(argv)
     commands = {"setup", "dev", "infra", "image", "doctor", "render", "help", "-h", "--help"}
+    if args and args[0] == "session":
+        args.pop(0)
+        if not args or args[0] not in ("dev", "infra"):
+            die(f"usage: {NAME} session dev|infra [--id N | \"task\" [\"description\"]]")
     cmd = args.pop(0) if args and args[0] in commands else P.get("DEFAULT_MODE", "dev")
     if cmd in ("help", "-h", "--help"):
         print(__doc__.replace("vnil", NAME))
@@ -359,15 +397,14 @@ def main(argv: list[str]) -> int:
     if egress:  # extra exact hosts for this session only, e.g. an API the code under work calls
         os.environ["VNIL_EGRESS"] = egress
     tenant = take(args, "--tenant", "-t")
+    task_id = take(args, "--id")
+    if task_id and args:
+        die("--id resumes a task: it takes no task name or description")
     if len(args) > 2:
-        die(f'usage: {NAME} [dev|infra] [options] ["task name"] ["description"]')
+        die(f'usage: {NAME} [session] dev|infra [options] ["task name"] ["description"] | --id N')
     task = args[0] if args else None
     description = args[1] if len(args) > 1 else None
-    if cmd == "dev":
-        if tenant:
-            die("--tenant is for infra: the dev box has no cloud access")
-        return dev(task, description)
-    return infra(tenant, task, description)
+    return session(cmd, tenant, task, description, task_id)
 
 
 if __name__ == "__main__":

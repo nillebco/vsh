@@ -1,17 +1,25 @@
 # Rendered by `@NAME@ render` (also run by setup and install.sh) into a managed block of ~/.varda/config.toml;
 # a copy is kept in ~/.config/@NAME@/varda.toml. Edit varda/template.toml (or varda/extra.toml in a fork), not the block.
 #
-# Two boxes, never both at once:
-#   @NAME@-dev    broad DEV egress (PyPI, GitHub fetch + push), NO cloud credentials
-#   @NAME@-infra  NO internet but the model APIs; Google Cloud only through gcp-broker on the host
+# One agent, two boxes; the box sets the mode (VNIL_MODE), so a task moves between them with
+# `@NAME@ dev --id N` / `@NAME@ infra --id N` and keeps its conversation:
+#   @NAME@-dev    DEV egress (PyPI, GitHub fetch), NO cloud and NO git credentials
+#   @NAME@-infra  NO internet but the model APIs; Google Cloud through gcp-broker
+# Both reach the session's gcp-broker on the host, which does git fetch/pull/push with the
+# host's credentials (dev: git only; infra: git and Google Cloud).
+#
+# "host" = msb's group for the host machine: the box reaches the broker at
+# host.microsandbox.internal. The rule names no port: every service on the host's loopback
+# is reachable too (the broker itself needs the session's bearer token).
 
 [sandboxes.@NAME@-dev]
 primitive = "microsandbox"
 image = "@IMAGE@"
-mounts = @DEV_MOUNTS@
+mounts = @MOUNTS@
 egress = @DEV_EGRESS@
 
 [sandboxes.@NAME@-dev.env]
+VNIL_MODE = "dev"
 GIT_AUTHOR_NAME = "@GIT_NAME@"
 GIT_AUTHOR_EMAIL = "@GIT_EMAIL@"
 GIT_COMMITTER_NAME = "@GIT_NAME@"
@@ -20,78 +28,55 @@ GIT_COMMITTER_EMAIL = "@GIT_EMAIL@"
 [sandboxes.@NAME@-infra]
 primitive = "microsandbox"
 image = "@IMAGE@"
-mounts = @INFRA_MOUNTS@
-# "host" = msb's group for the host machine: the box reaches gcp-broker at
-# host.microsandbox.internal. The rule names no port: every service on the host's loopback
-# is reachable too (the broker itself needs the session's bearer token).
+mounts = @MOUNTS@
 egress = @INFRA_EGRESS@
 
 [sandboxes.@NAME@-infra.env]
+VNIL_MODE = "infra"
 GIT_AUTHOR_NAME = "@GIT_NAME@"
 GIT_AUTHOR_EMAIL = "@GIT_EMAIL@"
 GIT_COMMITTER_NAME = "@GIT_NAME@"
 GIT_COMMITTER_EMAIL = "@GIT_EMAIL@"
 
-# ---------------------------------------------------------------- agents
+# ---------------------------------------------------------------- the agent
 
-[agents.@NAME@-dev]
+[agents.@NAME@]
 kind = "acp"
 command = "sh"
 interactive_command = "sh"
-interactive_args = ["-c", "exec /opt/vnil/start.sh dev {project}"]
-args = ["-c", "exec /opt/vnil/start.sh dev {project} --batch"]
+interactive_args = ["-c", "exec /opt/vnil/start.sh {project}"]
+args = ["-c", "exec /opt/vnil/start.sh {project} --batch"]
 
-[agents.@NAME@-dev.env]
-CLAUDE_CONFIG_DIR = "/opt/claude-home"   # unmounted guest paths: nothing persists past the session
-CODEX_HOME = "/opt/codex-home"
-IS_SANDBOX = "1"
-
-[[agents.@NAME@-dev.credentials]]
-command = 'printf %s "${VNIL_AGENT:-claude}"'
-env = "VNIL_AGENT"
-[[agents.@NAME@-dev.credentials]]
-command = '@GITHUB_TOKEN_CMD@'
-env = "GH_TOKEN"
-optional = true
-[[agents.@NAME@-dev.credentials]]
-command = '@CLAUDE_TOKEN_CMD@'
-env = "CLAUDE_CODE_OAUTH_TOKEN"
-optional = true
-[[agents.@NAME@-dev.credentials]]
-command = "test -f '@HOME@/.codex/auth.json' && base64 -i '@HOME@/.codex/auth.json' | tr -d '\\n'"
-env = "CODEX_AUTH_B64"
-optional = true
-
-[agents.@NAME@-infra]
-kind = "acp"
-command = "sh"
-interactive_command = "sh"
-interactive_args = ["-c", "exec /opt/vnil/start.sh infra {project}"]
-args = ["-c", "exec /opt/vnil/start.sh infra {project} --batch"]
-
-[agents.@NAME@-infra.env]
+[agents.@NAME@.env]
+# Mounted from ~/.local/state/@NAME@/ (shared by both boxes): conversations survive a session
+# and follow a task from one box to the other.
 CLAUDE_CONFIG_DIR = "/opt/claude-home"
 CODEX_HOME = "/opt/codex-home"
 IS_SANDBOX = "1"
 
-# The session's broker, from what `@NAME@ infra` exported on the host (varda runs credential
-# commands on the host with the launcher's environment).
-[[agents.@NAME@-infra.credentials]]
+# Credential commands run on the host, with the environment `@NAME@` exported for this session:
+# its broker, the agent to start, whether to continue the last conversation. A fork's extras can
+# gate a credential on the mode: `test "${VNIL_MODE:-}" = dev && …`.
+[[agents.@NAME@.credentials]]
 command = 'test -n "${GCP_BROKER_PORT:-}" && printf "http://host.microsandbox.internal:%s/mcp" "$GCP_BROKER_PORT"'
 env = "GCP_BROKER_URL"
 optional = true
-[[agents.@NAME@-infra.credentials]]
+[[agents.@NAME@.credentials]]
 command = 'test -f "${GCP_BROKER_TOKEN_FILE:-/nonexistent}" && cat "$GCP_BROKER_TOKEN_FILE"'
 env = "GCP_BROKER_TOKEN"
 optional = true
-[[agents.@NAME@-infra.credentials]]
+[[agents.@NAME@.credentials]]
 command = 'printf %s "${VNIL_AGENT:-claude}"'
 env = "VNIL_AGENT"
-[[agents.@NAME@-infra.credentials]]
+[[agents.@NAME@.credentials]]
+command = 'test -n "${VNIL_CONTINUE:-}" && printf 1'
+env = "VNIL_CONTINUE"
+optional = true
+[[agents.@NAME@.credentials]]
 command = '@CLAUDE_TOKEN_CMD@'
 env = "CLAUDE_CODE_OAUTH_TOKEN"
 optional = true
-[[agents.@NAME@-infra.credentials]]
+[[agents.@NAME@.credentials]]
 command = "test -f '@HOME@/.codex/auth.json' && base64 -i '@HOME@/.codex/auth.json' | tr -d '\\n'"
 env = "CODEX_AUTH_B64"
 optional = true

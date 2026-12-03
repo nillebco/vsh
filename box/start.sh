@@ -1,11 +1,13 @@
 #!/bin/sh
-# Runs INSIDE the box (mounted read-only at /opt/vnil). Prepares the throwaway agent homes,
-# wires what the mode allows (GitHub in dev, the gcp broker in infra), then starts the agent
-# picked by VNIL_AGENT: claude (default), codex or sh.
+# Runs INSIDE the box (mounted read-only at /opt/vnil). The box's VNIL_MODE (dev or infra) says
+# what it is; this wires the session's gcp-broker as an MCP server (git in both modes, Google
+# Cloud in infra), then starts the agent picked by VNIL_AGENT: claude (default), codex or sh.
+# VNIL_CONTINUE=1 continues the repo's last conversation (a task moved from the other box).
 #
-#   start.sh dev|infra PROJECT [--batch]
+#   start.sh PROJECT [--batch]
 set -u
-mode="$1"; project="$2"; batch="${3:-}"
+project="$1"; batch="${2:-}"
+mode="${VNIL_MODE:-dev}"
 
 CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR:-/opt/claude-home}"
 CODEX_HOME="${CODEX_HOME:-/opt/codex-home}"
@@ -23,30 +25,39 @@ cfg="$CODEX_HOME/config.toml"
 touch "$cfg"
 grep -qF "[projects.\"$project\"]" "$cfg" || printf '\n[projects."%s"]\ntrust_level = "trusted"\n' "$project" >> "$cfg"
 
-case "$mode" in
-  dev)
-    if [ -n "${GH_TOKEN:-}" ]; then
-      gh auth setup-git >/dev/null 2>&1 && echo "vnil: git push/fetch to github.com as $(gh api user --jq .login 2>/dev/null || echo '?')" >&2
-    else
-      echo "vnil: no GitHub token: fetch of public repos only" >&2
-    fi
-    ;;
-  infra)
-    unset GH_TOKEN
-    if [ -n "${GCP_BROKER_URL:-}" ] && [ -n "${GCP_BROKER_TOKEN:-}" ]; then
-      claude mcp remove --scope user gcp >/dev/null 2>&1 || true   # a persisted home keeps the last session's
-      claude mcp add --scope user --transport http gcp "$GCP_BROKER_URL" \
-        --header "Authorization: Bearer $GCP_BROKER_TOKEN" >/dev/null 2>&1 \
-        || echo "vnil: could not register the gcp broker with claude" >&2
-      sed -i '/^\[mcp_servers\.gcp\]$/,/^bearer_token_env_var/d' "$cfg"
-      printf '\n[mcp_servers.gcp]\nurl = "%s"\nbearer_token_env_var = "GCP_BROKER_TOKEN"\n' "$GCP_BROKER_URL" >> "$cfg"
-      echo "vnil: Google Cloud through the gcp broker ($GCP_BROKER_URL)" >&2
-    else
-      echo "vnil: no gcp broker for this session (start it with: vnil infra)" >&2
-    fi
-    ;;
-  *) echo "vnil: unknown mode $mode" >&2; exit 2 ;;
-esac
+# What the agent should know about this box (user-level instructions for claude and codex).
+if [ "$mode" = infra ]; then
+  where="the infra box: no internet but the model APIs. Google Cloud only through the gcp MCP tools (no gcloud, bq or terraform credentials here)."
+else
+  where="the dev box: PyPI and GitHub (fetch) are reachable; no cloud access. For Google Cloud work the human moves this task to the infra box."
+fi
+cat > "$CLAUDE_CONFIG_DIR/CLAUDE.md" <<EOF
+# vnil box
+
+You run in $where
+
+git: the box holds no git credentials. Use the gcp MCP tools git_fetch, git_pull and git_push
+instead of \`git fetch\`, \`git pull\` and \`git push\`; commit, branch, merge and rebase locally.
+git_push publishes one branch and never main/master/release/*: work on a feature branch and
+ask the human to open the PR.
+EOF
+cp "$CLAUDE_CONFIG_DIR/CLAUDE.md" "$CODEX_HOME/AGENTS.md"
+
+claude mcp remove --scope user gcp >/dev/null 2>&1 || true   # the home persists: drop the last session's
+sed -i '/^\[mcp_servers\.gcp\]$/,/^bearer_token_env_var/d' "$cfg"
+if [ -n "${GCP_BROKER_URL:-}" ] && [ -n "${GCP_BROKER_TOKEN:-}" ]; then
+  claude mcp add --scope user --transport http gcp "$GCP_BROKER_URL" \
+    --header "Authorization: Bearer $GCP_BROKER_TOKEN" >/dev/null 2>&1 \
+    || echo "vnil: could not register the gcp broker with claude" >&2
+  printf '\n[mcp_servers.gcp]\nurl = "%s"\nbearer_token_env_var = "GCP_BROKER_TOKEN"\n' "$GCP_BROKER_URL" >> "$cfg"
+  if [ "$mode" = infra ]; then
+    echo "vnil: infra box; Google Cloud and git through the gcp broker ($GCP_BROKER_URL)" >&2
+  else
+    echo "vnil: dev box; git fetch/pull/push through the broker ($GCP_BROKER_URL)" >&2
+  fi
+else
+  echo "vnil: $mode box without a broker (no git push, no cloud): start sessions with the vnil command" >&2
+fi
 
 cd "$project" || exit 1
 agent="${VNIL_AGENT:-claude}"
@@ -58,9 +69,20 @@ if [ "$batch" = --batch ]; then  # varda non-interactive run: the prompt arrives
 fi
 prompt=""
 [ -n "${VARDA_PROMPT_FILE:-}" ] && [ -f "$VARDA_PROMPT_FILE" ] && prompt="$(cat "$VARDA_PROMPT_FILE")"
-case "$agent" in
-  codex) codex --no-daemon --dangerously-bypass-approvals-and-sandbox -C "$project" ${prompt:+"$prompt"} ;;
-  sh)    ;;
-  *)     claude ${prompt:+"$prompt"} --permission-mode bypassPermissions ;;
-esac
+if [ -n "${VNIL_CONTINUE:-}" ]; then
+  echo "vnil: continuing the last conversation in $project" >&2
+  case "$agent" in
+    codex) codex resume --last --dangerously-bypass-approvals-and-sandbox -C "$project" \
+             || codex --dangerously-bypass-approvals-and-sandbox -C "$project" ;;
+    sh)    ;;
+    *)     claude --continue --permission-mode bypassPermissions \
+             || claude ${prompt:+"$prompt"} --permission-mode bypassPermissions ;;
+  esac
+else
+  case "$agent" in
+    codex) codex --no-daemon --dangerously-bypass-approvals-and-sandbox -C "$project" ${prompt:+"$prompt"} ;;
+    sh)    ;;
+    *)     claude ${prompt:+"$prompt"} --permission-mode bypassPermissions ;;
+  esac
+fi
 exec sh   # quitting the agent leaves a shell in the box

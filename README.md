@@ -5,17 +5,18 @@ that never mix internet access with cloud credentials:
 
 | | `vnil dev` | `vnil infra` |
 |---|---|---|
-| Egress | PyPI, GitHub (fetch and push), the model APIs | the model APIs, and the host (for the broker) |
-| GitHub | `GH_TOKEN` from `gh auth token`, wired as git's credential helper | none |
+| Egress | PyPI, GitHub (fetch), the model APIs, the host (for the broker) | the model APIs, the host (for the broker) |
+| git fetch / pull / push | through the broker | through the broker |
 | Google Cloud | none | through [gcp-broker](https://github.com/nillebco/gcp-broker) on the host, as an MCP server |
-| Credentials in the box | GitHub token, agent logins | a per-session broker token, agent logins |
+| Credentials in the box | a per-session broker token, agent logins | a per-session broker token, agent logins |
 
-The infra box never holds a Google token. For each session, `vnil infra` starts a gcp-broker on
-the host for one Google identity (a *tenant*) and the current repo. The agent asks the broker
-for reads (`gcp_query`, `gcp_logs_read`, `bq_query`, `tf_plan`…). Writes (`gcp_run_deploy`,
-`tf_apply`…) are allowed only if the repo's **approved policy** lists them: per-project tool
-allow-lists, proposed in the repo's `broker.yaml` and approved on the host. Each write also asks
-you in a dialog on the Mac.
+No box holds a git or Google token. Each session starts a gcp-broker on the host for the
+current repo: git-only in dev; in infra also for one Google identity (a *tenant*). The broker
+runs `git fetch/pull/push` with your own credentials (never `main`, `master` or `release/*`; no
+force without a lease). In infra the agent also asks it for reads (`gcp_query`, `gcp_logs_read`,
+`bq_query`, `tf_plan`…). Writes (`gcp_run_deploy`, `tf_apply`…) are allowed only if the repo's
+**approved policy** lists them: per-project tool allow-lists, proposed in the repo's
+`broker.yaml` and approved on the host. Each write also asks you in a dialog on the Mac.
 
 ## Install
 
@@ -43,6 +44,8 @@ cd ~/src/my-service
 vnil dev "add retries"                 # claude in the dev box (--agent codex|sh)
 vnil infra "why is prod 500ing"        # default tenant; remembered per repo
 vnil infra --tenant globex "deploy"    # another identity
+vnil dev --egress api.example.com "…"  # extra hosts for this session
+vnil session infra --id 12             # move task 12 to the other box and continue it
 vnil doctor
 ```
 
@@ -71,11 +74,11 @@ Keep `upstream` pointing here and `git pull upstream main` to take fixes.
 
 ## Caveats
 
-- msb's `host` egress rule has no port: the infra box can reach every service on the host's
+- msb's `host` egress rule has no port: both boxes can reach every service on the host's
   loopback, not only the broker (which requires its bearer token).
-- The dev box holds a GitHub token. Prefer a fine-grained token limited to the repos you work on:
-  set `GITHUB_TOKEN_CMD` in `profile.env`.
-- Agent homes are throwaway (unmounted guest paths): nothing persists between sessions.
+- Agent homes (`~/.local/state/<NAME>/claude-home`, `codex-home`) persist and are shared by
+  both boxes, so a task keeps its conversation when it moves. The dev box can therefore leave
+  settings there that the infra box's agent reads, just as both share the repo itself.
 
 ## License
 

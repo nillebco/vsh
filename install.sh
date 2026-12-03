@@ -41,7 +41,9 @@ wrapper() {  # wrapper NAME [SUBCOMMAND]
 wrapper "$NAME"
 for alias in $ALIASES; do wrapper "${alias%%=*}" "${alias#*=}"; done
 
-if ! command -v gcp-broker >/dev/null 2>&1 || [ -n "${GCP_BROKER_SRC:-}" ]; then
+# (re)install when missing, when asked (GCP_BROKER_SRC), or when too old for dev sessions (--git-only)
+if ! command -v gcp-broker >/dev/null 2>&1 || [ -n "${GCP_BROKER_SRC:-}" ] \
+   || ! gcp-broker serve --help 2>/dev/null | grep -q -- --git-only; then
   echo "gcp-broker -> uv tool"
   uv tool install --quiet --force "${GCP_BROKER_SRC:-git+https://github.com/nillebco/gcp-broker}"
 fi
