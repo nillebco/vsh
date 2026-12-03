@@ -1,5 +1,5 @@
-# Rendered by `@NAME@ setup` into ~/.config/@NAME@/varda.toml and included from ~/.varda/config.toml.
-# Do not edit the rendered copy: edit varda/template.toml (or varda/extra.toml in a fork) and rerun setup.
+# Rendered by `@NAME@ render` (also run by setup and install.sh) into a managed block of ~/.varda/config.toml;
+# a copy is kept in ~/.config/@NAME@/varda.toml. Edit varda/template.toml (or varda/extra.toml in a fork), not the block.
 #
 # Two boxes, never both at once:
 #   @NAME@-dev    broad DEV egress (PyPI, GitHub fetch + push), NO cloud credentials
