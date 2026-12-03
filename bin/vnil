@@ -96,6 +96,21 @@ def gcloud_env(config_dir: Path) -> dict:
     return os.environ | {"CLOUDSDK_CONFIG": str(config_dir)}
 
 
+def login(tenant: str) -> bool:
+    """Sign the tenant's account in again, in its own gcloud config (expired session, Workspace reauth)."""
+    conf = BROKER_HOME / "tenants" / f"{tenant}.yaml"
+    text = conf.read_text() if conf.exists() else ""
+    account = re.search(r"^account:\s*(\S+)", text, re.M)
+    config_dir = re.search(r"^config_dir:\s*(\S+)", text, re.M)
+    if not account or not config_dir or not sys.stdin.isatty():
+        return False
+    config = Path(os.path.expanduser(config_dir.group(1)))
+    say(f"{account.group(1)} must sign in again (tenant {tenant}, {config}): opening the browser")
+    if subprocess.call(["gcloud", "auth", "login", account.group(1)], env=gcloud_env(config)) != 0:
+        return False
+    return subprocess.call(["gcp-broker", "status", "--tenant", tenant]) == 0
+
+
 def setup(email: str, tenant: str | None, projects: list[str], regions: list[str], make_default: bool) -> None:
     if "@" not in email:
         die("setup takes the gcloud account email, e.g. you@company.com")
@@ -331,7 +346,8 @@ def session(mode: str, tenant: str | None, task: str | None, description: str | 
     if shutil.which("gcp-broker") is None:
         die("gcp-broker is not installed (install.sh installs it)")
     if tenant:
-        if subprocess.call(["gcp-broker", "status", "--tenant", tenant]) != 0:
+        if subprocess.call(["gcp-broker", "status", "--tenant", tenant], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL) != 0 and not login(tenant):
             die(f"tenant {tenant} cannot mint a token; rerun `{NAME} setup <email>`")
         state["repos"][str(repo)] = tenant
         write_state(state)
