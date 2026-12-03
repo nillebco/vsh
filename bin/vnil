@@ -4,8 +4,8 @@ through gcp-broker, no internet). Runs from the installed copy (~/.local/share/<
 from a checkout a box can write.
 
   vnil setup EMAIL [--tenant NAME] [--projects a,b] [--regions r1,r2] [--default]
-  vnil dev   [--agent claude|codex|sh] ["task"]
-  vnil infra [--tenant NAME] [--agent claude|codex|sh] ["task"]
+  vnil dev   [--agent claude|codex|sh] ["task"] ["description"]
+  vnil infra [--tenant NAME] [--agent claude|codex|sh] ["task"] ["description"]
   vnil image                       build the box image and load it into msb
   vnil doctor                      check the host side
   vnil "task"                      = the profile's DEFAULT_MODE
@@ -207,15 +207,16 @@ def ensure_include(fragment: Path) -> None:
 # ---------------------------------------------------------------- sessions
 
 
-def varda_task(mode: str, task: str, repo: Path) -> int:
-    return subprocess.call(["varda", "task", "add", task, "--project", str(repo), "--agent", f"{NAME}-{mode}",
+def varda_task(mode: str, task: str, repo: Path, description: str | None = None) -> int:
+    return subprocess.call(["varda", "task", "add", task, *([description] if description else []),
+                            "--project", str(repo), "--agent", f"{NAME}-{mode}",
                             "--sandbox", f"{NAME}-{mode}", "--exec", "--interactive", "--reuse"])
 
 
-def dev(task: str | None) -> int:
+def dev(task: str | None, description: str | None = None) -> int:
     repo = repo_root()
     say(f"dev box: {repo} | PyPI + GitHub, no cloud credentials")
-    return varda_task("dev", task or f"{NAME} dev", repo)
+    return varda_task("dev", task or f"{NAME} dev", repo, description)
 
 
 def approved_policy(repo: Path) -> Path:
@@ -230,7 +231,7 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
-def infra(tenant: str | None, task: str | None) -> int:
+def infra(tenant: str | None, task: str | None, description: str | None = None) -> int:
     repo = repo_root()
     state = read_state()
     tenant = tenant or state["repos"].get(str(repo)) or state.get("default_tenant") or P.get("DEFAULT_TENANT")
@@ -269,7 +270,7 @@ def infra(tenant: str | None, task: str | None) -> int:
             die(f"the broker did not start, see {log.name}")
         say(f"infra box: {repo} | tenant {tenant}, gcp-broker on 127.0.0.1:{port} (log {log.name})")
         os.environ.update(GCP_BROKER_PORT=str(port), GCP_BROKER_TOKEN_FILE=token_file)
-        return varda_task("infra", task or f"{NAME} infra", repo)
+        return varda_task("infra", task or f"{NAME} infra", repo, description)
     finally:
         broker.terminate()
         try:
@@ -349,12 +350,15 @@ def main(argv: list[str]) -> int:
             die("--agent is claude, codex or sh")
         os.environ["VNIL_AGENT"] = agent
     tenant = take(args, "--tenant", "-t")
+    if len(args) > 2:
+        die(f'usage: {NAME} [dev|infra] [options] ["task name"] ["description"]')
     task = args[0] if args else None
+    description = args[1] if len(args) > 1 else None
     if cmd == "dev":
         if tenant:
             die("--tenant is for infra: the dev box has no cloud access")
-        return dev(task)
-    return infra(tenant, task)
+        return dev(task, description)
+    return infra(tenant, task, description)
 
 
 if __name__ == "__main__":
