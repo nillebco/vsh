@@ -28,6 +28,8 @@ grep -qF "[projects.\"$project\"]" "$cfg" || printf '\n[projects."%s"]\ntrust_le
 # What the agent should know about this box (user-level instructions for claude and codex).
 if [ "$mode" = infra ]; then
   where="the infra box: no internet but the model APIs. Google Cloud only through the gcp MCP tools (no gcloud, bq or terraform credentials here)."
+elif [ "$mode" = office ]; then
+  where="the office box: organisational work (meeting notes, the knowledge base). No internet but the model APIs. Google Drive only through the gcp MCP tools gdrive_pick, gdrive_list and gdrive_export, which reach just the files the human picks; no gdrive CLI or token here."
 else
   where="the dev box: PyPI and GitHub (fetch) are reachable; no cloud access. For Google Cloud work the human moves this task to the infra box."
 fi
@@ -55,6 +57,8 @@ if [ -n "${GCP_BROKER_URL:-}" ] && [ -n "${GCP_BROKER_TOKEN:-}" ]; then
   printf '\n[mcp_servers.gcp]\nurl = "%s"\nbearer_token_env_var = "GCP_BROKER_TOKEN"\n' "$GCP_BROKER_URL" >> "$cfg"
   if [ "$mode" = infra ]; then
     echo "vnil: infra box; Google Cloud and git through the gcp broker ($GCP_BROKER_URL)" >&2
+  elif [ "$mode" = office ]; then
+    echo "vnil: office box; picked Google Drive files and git through the broker ($GCP_BROKER_URL)" >&2
   else
     echo "vnil: dev box; git fetch/pull/push through the broker ($GCP_BROKER_URL)" >&2
   fi

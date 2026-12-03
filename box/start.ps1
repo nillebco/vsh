@@ -34,6 +34,8 @@ if (-not $text.Contains($trust)) { $text += "`n$trust`ntrust_level = `"trusted`"
 # What the agent should know about this box (user-level instructions for claude and codex).
 if ($mode -eq "infra") {
     $where = "the infra box: no internet but the model APIs. Google Cloud only through the gcp MCP tools (no gcloud, bq or terraform credentials here)."
+} elseif ($mode -eq "office") {
+    $where = "the office box: organisational work (meeting notes, the knowledge base). No internet but the model APIs. Google Drive only through the gcp MCP tools gdrive_pick, gdrive_list and gdrive_export, which reach just the files the human picks; no gdrive CLI or token here."
 } else {
     $where = "the dev box: PyPI and GitHub (fetch) are reachable; no cloud access. For Google Cloud work the human moves this task to the infra box."
 }
@@ -64,6 +66,7 @@ if ($env:GCP_BROKER_URL -and $env:GCP_BROKER_TOKEN) {
     if ($LASTEXITCODE -ne 0) { Say "could not register the gcp broker with claude" }
     $text += "`n[mcp_servers.gcp]`nurl = `"$($env:GCP_BROKER_URL)`"`nbearer_token_env_var = `"GCP_BROKER_TOKEN`"`n"
     if ($mode -eq "infra") { Say "infra box; Google Cloud and git through the gcp broker ($($env:GCP_BROKER_URL))" }
+    elseif ($mode -eq "office") { Say "office box; picked Google Drive files and git through the broker ($($env:GCP_BROKER_URL))" }
     else { Say "dev box; git fetch/pull/push through the broker ($($env:GCP_BROKER_URL))" }
 } else {
     Say "$mode box without a broker (no git push, no cloud): start sessions with the vnil command"

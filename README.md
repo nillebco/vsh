@@ -1,14 +1,16 @@
 # vnil
 
-Coding-agent sessions in [varda](https://github.com/nillebco/varda) microVMs, split in two boxes
+Coding-agent sessions in [varda](https://github.com/nillebco/varda) microVMs, split in boxes
 that never mix internet access with cloud credentials:
 
-| | `vnil dev` | `vnil infra` |
-|---|---|---|
-| Egress | PyPI, GitHub (fetch), the model APIs, the host (for the broker) | the model APIs, the host (for the broker) |
-| git fetch / pull / push | through the broker | through the broker |
-| Google Cloud | none | through [gcp-broker](https://github.com/nillebco/gcp-broker) on the host, as an MCP server |
-| Credentials in the box | a per-session broker token, agent logins | a per-session broker token, agent logins |
+| | `vnil dev` | `vnil infra` | `vnil office` |
+|---|---|---|---|
+| For | code and tests | cloud operations | organisational work: meeting notes, knowledge bases |
+| Egress | PyPI, GitHub (fetch), the model APIs, the host (for the broker) | the model APIs, the host (for the broker) | the model APIs, the host (for the broker) |
+| git fetch / pull / push | through the broker | through the broker | through the broker |
+| Google Cloud | none | through [gcp-broker](https://github.com/nillebco/gcp-broker) on the host, as an MCP server | none |
+| Google Drive | none | none | only the files you pick in the Google Picker, through the broker ([gdrive](https://github.com/nillebco/gdrive), `drive.file`) |
+| Credentials in the box | a per-session broker token, agent logins | a per-session broker token, agent logins | a per-session broker token, agent logins |
 
 No box holds a git or Google token. Each session starts a gcp-broker on the host for the
 current repo: git-only in dev; in infra also for one Google identity (a *tenant*). The broker
@@ -46,6 +48,7 @@ vnil infra "why is prod 500ing"        # default tenant; remembered per repo
 vnil infra --tenant globex "deploy"    # another identity
 vnil dev --egress api.example.com "…"  # extra hosts for this session
 vnil session infra --id 12             # move task 12 to the other box and continue it
+vnil office "integrate today's meeting notes"   # GDRIVE_TOKEN in profile.env; the Picker opens on the host
 vnil doctor
 ```
 

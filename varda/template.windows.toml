@@ -38,6 +38,21 @@ GIT_COMMITTER_NAME = "@GIT_NAME@"
 GIT_COMMITTER_EMAIL = "@GIT_EMAIL@"
 @TOOLCHAIN_ENV@
 
+# office: organisational work (meeting notes, the knowledge base). No internet but the model APIs;
+# the broker reads the Google Drive files the human picks (gdrive) and does git.
+[sandboxes.@NAME@-office]
+primitive = "processcontainer"
+mounts = @MOUNTS@
+egress = @OFFICE_EGRESS@
+
+[sandboxes.@NAME@-office.env]
+VNIL_MODE = "office"
+GIT_AUTHOR_NAME = "@GIT_NAME@"
+GIT_AUTHOR_EMAIL = "@GIT_EMAIL@"
+GIT_COMMITTER_NAME = "@GIT_NAME@"
+GIT_COMMITTER_EMAIL = "@GIT_EMAIL@"
+@TOOLCHAIN_ENV@
+
 # ---------------------------------------------------------------- the agent
 
 [agents.@NAME@]

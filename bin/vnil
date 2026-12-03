@@ -7,7 +7,8 @@ git fetch/pull/push with your credentials, so no box holds a token. Runs from th
   vnil setup EMAIL [--tenant NAME] [--projects a,b] [--regions r1,r2] [--default]
   vnil [session] dev   [options] ["task"] ["description"]
   vnil [session] infra [--tenant NAME] [options] ["task"] ["description"]
-  vnil [session] dev|infra --id N     move task N to that box (same repo, same conversation) and resume it
+  vnil [session] office [options] ["task"] ["description"]   meeting notes, knowledge: picked Drive files + git
+  vnil [session] dev|infra|office --id N   move task N to that box (same repo, same conversation) and resume it
   vnil "task"                         = the profile's DEFAULT_MODE
   vnil image                          build the box image and load it into msb (Windows: provision the toolchain)
   vnil secret set|rm NAME / list      Windows: a secret for the boxes, stored DPAPI-encrypted (CLAUDE_CODE_OAUTH_TOKEN,
@@ -256,6 +257,7 @@ def windows_values() -> dict[str, str]:
         "EXTRA_MOUNTS": json.dumps(";".join(EXTRA_MOUNTS)),
         "DEV_EGRESS": json.dumps([broker] + DEV_HOSTS + MODEL_HOSTS + P.get("DEV_EGRESS", "").split()),
         "INFRA_EGRESS": json.dumps([broker] + MODEL_HOSTS + P.get("INFRA_EGRESS", "").split()),
+        "OFFICE_EGRESS": json.dumps([broker] + MODEL_HOSTS + P.get("OFFICE_EGRESS", "").split()),
     }
 
 
@@ -275,6 +277,7 @@ def render() -> Path:
         "MOUNTS": json.dumps(mounts()),
         "DEV_EGRESS": json.dumps(["host"] + DEV_HOSTS + MODEL_HOSTS + P.get("DEV_EGRESS", "").split()),
         "INFRA_EGRESS": json.dumps(["host"] + MODEL_HOSTS + P.get("INFRA_EGRESS", "").split()),
+        "OFFICE_EGRESS": json.dumps(["host"] + MODEL_HOSTS + P.get("OFFICE_EGRESS", "").split()),
         "GIT_NAME": toml_str(name),
         "GIT_EMAIL": toml_str(email),
         # single-quoted TOML strings: a command must not contain a quote
@@ -295,7 +298,7 @@ def render() -> Path:
     target = CONF / "varda.toml"  # the rendered copy, for reading; varda reads the block below
     target.write_text(text, encoding="utf-8")
     install_block(text)
-    say(f"varda agent {NAME}, sandboxes {NAME}-dev / {NAME}-infra -> {VARDA_CONFIG} (managed block)")
+    say(f"varda agent {NAME}, sandboxes {NAME}-dev / {NAME}-infra / {NAME}-office -> {VARDA_CONFIG} (managed block)")
     return target
 
 
@@ -549,6 +552,24 @@ def windows_session_env(mode: str, port: int, token: str) -> None:
             say(f"{name} not set for this session (`{NAME} secret set {name}`)")
 
 
+def office_drive() -> list[str]:
+    """The broker's gdrive arguments for an office session: the profile's GDRIVE_TOKEN (signed in
+    once, by GDRIVE_SETUP when the profile names a setup script) and the Picker's app id."""
+    if not P.get("GDRIVE_TOKEN"):
+        die("office sessions need GDRIVE_TOKEN in profile.env (a gdrive token: github.com/nillebco/gdrive)")
+    token = Path(os.path.expanduser(P["GDRIVE_TOKEN"]))
+    setup = os.path.expanduser(P.get("GDRIVE_SETUP", ""))
+    if WINDOWS and setup.endswith(".sh"):  # the profile names the bash script; Windows runs its .ps1 twin
+        setup = setup[:-3] + ".ps1"
+    if not token.exists() and setup and Path(setup).exists() and sys.stdin.isatty():
+        say(f"no gdrive token yet: signing in with {setup}")
+        subprocess.call(["powershell", "-ExecutionPolicy", "Bypass", "-File", setup] if setup.endswith(".ps1")
+                        else ["bash", setup])
+    if not token.exists():
+        die(f"no gdrive token at {token}: sign in first (gdrive login ... -t {token})")
+    return ["--gdrive-token", str(token)] + (["--gdrive-app-id", P["GDRIVE_APP_ID"]] if P.get("GDRIVE_APP_ID") else [])
+
+
 def session(mode: str, tenant: str | None, task: str | None, description: str | None, task_id: str | None) -> int:
     """Start this session's broker, then run (or, with --id, move and resume) the task in the box."""
     if task_id:
@@ -569,7 +590,10 @@ def session(mode: str, tenant: str | None, task: str | None, description: str | 
         if not tenant:
             die(f"no tenant: run `{NAME} setup you@company.com` first, or pass --tenant")
     elif tenant:
-        die("--tenant is for infra: the dev box has no cloud access")
+        die(f"--tenant is for infra: the {mode} box has no cloud access")
+    gdrive = []
+    if mode == "office":
+        gdrive = office_drive()
     if shutil.which("gcp-broker") is None:
         die("gcp-broker is not installed (install.sh / install.ps1 installs it)")
     allow_route(repo)
@@ -586,7 +610,7 @@ def session(mode: str, tenant: str | None, task: str | None, description: str | 
     sessions = HOME / ".local" / "state" / "gcp-broker" / "sessions"
     sessions.mkdir(parents=True, exist_ok=True, mode=0o700)
     conf = project_config(repo)
-    hosts = [h for h in conf.get("egress" if mode == "dev" else "infra_egress", [])]
+    hosts = [h for h in conf.get({"dev": "egress", "infra": "infra_egress", "office": "office_egress"}[mode], [])]
     hosts += [h for h in os.environ.get("VNIL_EGRESS", "").split(",") if h]
     env_file = session_env(conf, mode, sessions)
     if env_file:
@@ -597,7 +621,7 @@ def session(mode: str, tenant: str | None, task: str | None, description: str | 
     os.write(fd, token.encode())
     os.close(fd)
     log = open(sessions / f"broker-{port}.log", "w")
-    scope = ["--tenant", tenant] if tenant else ["--git-only"]
+    scope = (["--tenant", tenant] if tenant else ["--git-only"]) + gdrive
     broker = subprocess.Popen([exe("gcp-broker"), "serve", *scope, "--repo", str(repo), "--port", str(port)],
                               env=os.environ | {"GCP_BROKER_BEARER_TOKEN": token}, stdout=log, stderr=log)
     try:
@@ -610,7 +634,7 @@ def session(mode: str, tenant: str | None, task: str | None, description: str | 
             time.sleep(0.1)
         else:
             die(f"the broker did not start, see {log.name}")
-        what = f"tenant {tenant} + git" if tenant else "git only"
+        what = f"tenant {tenant} + git" if tenant else ("git + picked Drive files" if gdrive else "git only")
         say(f"{mode} box: {repo} | gcp-broker ({what}) on 127.0.0.1:{port} (log {log.name})")
         os.environ.update(GCP_BROKER_PORT=str(port), GCP_BROKER_TOKEN_FILE=token_file, VNIL_MODE=mode)
         if WINDOWS:
@@ -706,11 +730,11 @@ def take(args: list[str], *flags: str) -> str | None:
 
 def main(argv: list[str]) -> int:
     args = list(argv)
-    commands = {"setup", "dev", "infra", "image", "doctor", "render", "secret", "help", "-h", "--help"}
+    commands = {"setup", "dev", "infra", "office", "image", "doctor", "render", "secret", "help", "-h", "--help"}
     if args and args[0] == "session":
         args.pop(0)
-        if not args or args[0] not in ("dev", "infra"):
-            die(f"usage: {NAME} session dev|infra [--id N | \"task\" [\"description\"]]")
+        if not args or args[0] not in ("dev", "infra", "office"):
+            die(f"usage: {NAME} session dev|infra|office [--id N | \"task\" [\"description\"]]")
     cmd = args.pop(0) if args and args[0] in commands else P.get("DEFAULT_MODE", "dev")
     if cmd in ("help", "-h", "--help"):
         print(__doc__.replace("vnil", NAME))
@@ -747,7 +771,7 @@ def main(argv: list[str]) -> int:
     if task_id and args:
         die("--id resumes a task: it takes no task name or description")
     if len(args) > 2:
-        die(f'usage: {NAME} [session] dev|infra [options] ["task name"] ["description"] | --id N')
+        die(f'usage: {NAME} [session] dev|infra|office [options] ["task name"] ["description"] | --id N')
     task = args[0] if args else None
     description = args[1] if len(args) > 1 else None
     return session(cmd, tenant, task, description, task_id)
