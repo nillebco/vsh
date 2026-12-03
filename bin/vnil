@@ -9,7 +9,9 @@ git fetch/pull/push with your credentials, so no box holds a token. Runs from th
   vnil [session] infra [--tenant NAME] [options] ["task"] ["description"]
   vnil [session] dev|infra --id N     move task N to that box (same repo, same conversation) and resume it
   vnil "task"                         = the profile's DEFAULT_MODE
-  vnil image                          build the box image and load it into msb
+  vnil image                          build the box image and load it into msb (Windows: provision the toolchain)
+  vnil secret set|rm NAME / list      Windows: a secret for the boxes, stored DPAPI-encrypted (CLAUDE_CODE_OAUTH_TOKEN,
+                                      the profile's SECRETS)
   vnil doctor                         check the host side
 
   options: --agent claude|codex|sh   --egress h1,h2 (extra hosts for this session)
@@ -17,6 +19,7 @@ git fetch/pull/push with your credentials, so no box holds a token. Runs from th
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -40,11 +43,19 @@ DEV_HOSTS = [
     "raw.githubusercontent.com", "release-assets.githubusercontent.com",
 ]
 GENERIC_DOMAINS = {"gmail.com", "googlemail.com"}
+# Windows: the boxes are MXC processcontainers running the pinned toolchain (windows/), not msb microVMs.
+WINDOWS = os.name == "nt"
+
+
+def exe(name: str) -> str:
+    """The full path of a host command: on Windows gcloud is gcloud.cmd, which CreateProcess
+    does not find by its bare name."""
+    return shutil.which(name) or name
 
 
 def load_profile() -> dict[str, str]:
     profile = {}
-    for line in (SHARE / "profile.env").read_text().splitlines():
+    for line in (SHARE / "profile.env").read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if line and not line.startswith("#") and "=" in line:
             key, value = line.split("=", 1)
@@ -55,7 +66,8 @@ def load_profile() -> dict[str, str]:
 P = load_profile()
 NAME = P.get("NAME", "vnil")
 CONF = HOME / ".config" / NAME
-VARDA_CONFIG = Path(os.environ.get("VARDA_CONFIG", HOME / ".varda" / "config.toml"))
+VARDA_HOME = Path(os.environ.get("VARDA_HOME") or HOME / ".varda")
+VARDA_CONFIG = Path(os.environ.get("VARDA_CONFIG", VARDA_HOME / "config.toml"))
 BROKER_HOME = Path(os.environ.get("GCP_BROKER_HOME", HOME / ".config" / "gcp-broker"))
 
 
@@ -70,12 +82,12 @@ def die(msg: str, code: int = 1) -> None:
 
 def read_state() -> dict:
     path = CONF / "state.json"
-    return json.loads(path.read_text()) if path.exists() else {"default_tenant": None, "repos": {}}
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"default_tenant": None, "repos": {}}
 
 
 def write_state(state: dict) -> None:
     CONF.mkdir(parents=True, exist_ok=True, mode=0o700)
-    (CONF / "state.json").write_text(json.dumps(state, indent=2) + "\n")
+    (CONF / "state.json").write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
 
 
 def repo_root() -> Path:
@@ -99,16 +111,16 @@ def gcloud_env(config_dir: Path) -> dict:
 def login(tenant: str) -> bool:
     """Sign the tenant's account in again, in its own gcloud config (expired session, Workspace reauth)."""
     conf = BROKER_HOME / "tenants" / f"{tenant}.yaml"
-    text = conf.read_text() if conf.exists() else ""
+    text = conf.read_text(encoding="utf-8") if conf.exists() else ""
     account = re.search(r"^account:\s*(\S+)", text, re.M)
     config_dir = re.search(r"^config_dir:\s*(\S+)", text, re.M)
     if not account or not config_dir or not sys.stdin.isatty():
         return False
     config = Path(os.path.expanduser(config_dir.group(1)))
     say(f"{account.group(1)} must sign in again (tenant {tenant}, {config}): opening the browser")
-    if subprocess.call(["gcloud", "auth", "login", account.group(1)], env=gcloud_env(config)) != 0:
+    if subprocess.call([exe("gcloud"), "auth", "login", account.group(1)], env=gcloud_env(config)) != 0:
         return False
-    return subprocess.call(["gcp-broker", "status", "--tenant", tenant]) == 0
+    return subprocess.call([exe("gcp-broker"), "status", "--tenant", tenant]) == 0
 
 
 def setup(email: str, tenant: str | None, projects: list[str], regions: list[str], make_default: bool) -> None:
@@ -119,14 +131,14 @@ def setup(email: str, tenant: str | None, projects: list[str], regions: list[str
     config_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     env = gcloud_env(config_dir)
     # Listed is not enough: a Workspace may demand reauth. Can it mint a token right now?
-    minted = subprocess.run(["gcloud", "auth", "print-access-token", f"--account={email}"], env=env,
+    minted = subprocess.run([exe("gcloud"), "auth", "print-access-token", f"--account={email}"], env=env,
                             capture_output=True, text=True)
     if minted.returncode != 0:
         say(f"signing {email} in, in its own gcloud config ({config_dir}); your usual gcloud setup is untouched")
-        if subprocess.call(["gcloud", "auth", "login", email], env=env) != 0:
+        if subprocess.call([exe("gcloud"), "auth", "login", email], env=env) != 0:
             die("gcloud login failed")
     if not projects:
-        out = subprocess.run(["gcloud", "projects", "list", f"--account={email}", "--format=value(projectId)",
+        out = subprocess.run([exe("gcloud"), "projects", "list", f"--account={email}", "--format=value(projectId)",
                               "--sort-by=projectId"], env=env, capture_output=True, text=True)
         projects = out.stdout.split()
         if not projects:
@@ -134,7 +146,7 @@ def setup(email: str, tenant: str | None, projects: list[str], regions: list[str
         if len(projects) > 1:
             say(f"{email} sees {len(projects)} projects; all are allowed for tenant {tenant}. "
                 f"Narrow with --projects a,b")
-    subprocess.call(["gcloud", "config", "set", "project", projects[0]], env=env, stderr=subprocess.DEVNULL)
+    subprocess.call([exe("gcloud"), "config", "set", "project", projects[0]], env=env, stderr=subprocess.DEVNULL)
     tenants = BROKER_HOME / "tenants"
     tenants.mkdir(parents=True, exist_ok=True, mode=0o700)
     (tenants / f"{tenant}.yaml").write_text(
@@ -166,7 +178,36 @@ def git_identity() -> tuple[str, str]:
 AGENT_HOMES = HOME / ".local" / "state" / NAME
 
 
+def toolchain() -> dict:
+    """Windows: the installed toolchain's descriptor (windows/toolchain.py install writes it)."""
+    base = VARDA_HOME / "toolchains" / "vnil"
+    current = base / "current"
+    if not current.exists():
+        die(f"no toolchain in {base}: run `{NAME} image` (or install.ps1)")
+    return json.loads((base / current.read_text(encoding="utf-8").strip() / "toolchain.json").read_text(encoding="utf-8"))
+
+
+def windows_mounts() -> list[str]:
+    """processcontainer mounts are host paths, seen at the same path inside: no /opt/... targets.
+    A profile mount keeps its mode; one missing on this machine is left out."""
+    for home in ("claude-home", "codex-home"):
+        (AGENT_HOMES / home).mkdir(parents=True, exist_ok=True)
+    out = [f"{SHARE / 'box'}:ro", f"{toolchain()['root']}:ro",
+           f"{AGENT_HOMES / 'claude-home'}:rw", f"{AGENT_HOMES / 'codex-home'}:rw"]
+    for spec in P.get("MOUNTS", "").split():
+        host, _, rest = spec.partition(":")
+        mode = "rw" if rest.rsplit(":", 1)[-1] in ("rw", "w") else "ro"
+        path = Path(host).expanduser()
+        if path.is_dir():
+            out.append(f"{path}:{mode}")
+        else:
+            say(f"mount {path} skipped: not on this machine")
+    return out
+
+
 def mounts() -> list[str]:
+    if WINDOWS:
+        return windows_mounts()
     for home in ("claude-home", "codex-home"):
         (AGENT_HOMES / home).mkdir(parents=True, exist_ok=True, mode=0o700)
     out = [f"{SHARE / 'box'}:/opt/vnil:ro",
@@ -182,11 +223,45 @@ def toml_str(value: str) -> str:
     return value.replace("\\", "\\\\").replace('"', '\\"')
 
 
+def secret_names(mode: str | None = None) -> list[str]:
+    """Windows: the env secrets handed to the boxes. CLAUDE_CODE_OAUTH_TOKEN, then the profile's
+    SECRETS (`NAME`, or `NAME:dev` / `NAME:infra` for one box only)."""
+    names = []
+    for spec in ["CLAUDE_CODE_OAUTH_TOKEN"] + P.get("SECRETS", "").split():
+        name, _, only = spec.partition(":")
+        if mode is None or not only or only == mode:
+            names.append(name)
+    return list(dict.fromkeys(names))
+
+
+def windows_values() -> dict[str, str]:
+    tc = toolchain()
+    system = os.environ.get("SystemRoot", r"C:\Windows")
+    env = dict(tc["env"])
+    # The toolchain first, then what PowerShell and cmd need.
+    env["PATH"] = ";".join(tc["sandbox_path"] + [rf"{system}\System32", system, rf"{system}\System32\WindowsPowerShell\v1.0"])
+    lines = "\n".join(f"{key} = {json.dumps(value)}" for key, value in sorted(env.items()))
+    creds = "\n".join(f'[[agents.{NAME}.credentials]]\nfrom_env = "{n}"\nenv = "{n}"' for n in secret_names())
+    broker = "127.0.0.1:${env:GCP_BROKER_PORT}"  # varda's egress proxy forwards it to the session's broker
+    return {
+        "TOOLCHAIN_ENV": lines,
+        "SECRET_CREDENTIALS": creds,
+        "POWERSHELL": rf"{system}\System32\WindowsPowerShell\v1.0\powershell.exe",
+        "BOX": str(SHARE / "box"),
+        "AGENT_HOMES": str(AGENT_HOMES),
+        "DEV_EGRESS": json.dumps([broker] + DEV_HOSTS + MODEL_HOSTS + P.get("DEV_EGRESS", "").split()),
+        "INFRA_EGRESS": json.dumps([broker] + MODEL_HOSTS + P.get("INFRA_EGRESS", "").split()),
+    }
+
+
 def render() -> Path:
-    text = (SHARE / "varda" / "template.toml").read_text()
-    extra = SHARE / "varda" / "extra.toml"
+    # Windows: its own template and extras (a fork's extra.toml holds sh credential commands).
+    suffix = ".windows.toml" if WINDOWS else ".toml"
+    text = (SHARE / "varda" / f"template{suffix}").read_text(encoding="utf-8")
+    extra = SHARE / "varda" / f"extra{suffix}"
     if extra.exists():
-        text += "\n# ---------------------------------------------------------------- profile extras\n\n" + extra.read_text()
+        text += ("\n# ---------------------------------------------------------------- profile extras\n\n"
+                 + extra.read_text(encoding="utf-8"))
     name, email = git_identity()
     values = {
         "NAME": NAME,
@@ -200,14 +275,20 @@ def render() -> Path:
         # single-quoted TOML strings: a command must not contain a quote
         "CLAUDE_TOKEN_CMD": (P.get("CLAUDE_TOKEN_CMD") or "true").replace("'", ""),
     }
+    if WINDOWS:
+        values |= windows_values()
     for key, value in values.items():
         text = text.replace(f"@{key}@", value)
     leftover = re.findall(r"@[A-Z_]+@", text)
     if leftover:
         die(f"template has unknown placeholders: {', '.join(sorted(set(leftover)))}")
+    try:
+        tomllib.loads(text)  # never write a block varda can't parse
+    except tomllib.TOMLDecodeError as err:
+        die(f"the rendered varda config does not parse: {err}")
     CONF.mkdir(parents=True, exist_ok=True, mode=0o700)
     target = CONF / "varda.toml"  # the rendered copy, for reading; varda reads the block below
-    target.write_text(text)
+    target.write_text(text, encoding="utf-8")
     install_block(text)
     say(f"varda agent {NAME}, sandboxes {NAME}-dev / {NAME}-infra -> {VARDA_CONFIG} (managed block)")
     return target
@@ -220,9 +301,13 @@ BLOCK_END = f"# <<< {NAME} <<<"
 def install_block(text: str) -> None:
     """Write the rendered config into the central varda config. varda refuses agents whose
     credentials come from an included fragment, so the block cannot live in an include."""
+    if not VARDA_CONFIG.exists() and WINDOWS:  # a fresh Windows host: one route, every folder
+        VARDA_CONFIG.parent.mkdir(parents=True, exist_ok=True)
+        VARDA_CONFIG.write_text(f'[defaults]\ntimeout_seconds = 600\n\n[[routes]]\nglob = "**"\n'
+                                f'agents = ["{NAME}"]\nsandbox = "{NAME}-dev"\n', encoding="utf-8")
     if not VARDA_CONFIG.exists():
         die(f"no varda config at {VARDA_CONFIG}: run `varda` once, or set VARDA_CONFIG")
-    old = VARDA_CONFIG.read_text()
+    old = VARDA_CONFIG.read_text(encoding="utf-8")
     new = re.sub(rf'\n\s*{re.escape(json.dumps(str(CONF / "varda.toml")))},?', "", old)  # earlier versions included it
     block = f"{BLOCK_BEGIN}\n{text.rstrip()}\n{BLOCK_END}\n"
     if BLOCK_BEGIN in new and BLOCK_END in new:
@@ -232,7 +317,70 @@ def install_block(text: str) -> None:
         new = new.rstrip("\n") + "\n\n" + block
     if new != old:
         shutil.copy(VARDA_CONFIG, VARDA_CONFIG.with_name(VARDA_CONFIG.name + f".bak-{NAME}-{time.strftime('%Y%m%d-%H%M%S')}"))
-        VARDA_CONFIG.write_text(new)
+        VARDA_CONFIG.write_text(new, encoding="utf-8")
+
+
+# ---------------------------------------------------------------- Windows secrets (DPAPI)
+
+
+def _dpapi(data: bytes, protect: bool) -> bytes:
+    """CryptProtectData / CryptUnprotectData: readable by this Windows user on this machine only."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Blob(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+    buf = ctypes.create_string_buffer(data, len(data))
+    blob_in, blob_out = Blob(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char))), Blob()
+    crypt32, kernel32 = ctypes.windll.crypt32, ctypes.windll.kernel32
+    call = crypt32.CryptProtectData if protect else crypt32.CryptUnprotectData
+    if not call(ctypes.byref(blob_in), None, None, None, None, 0x1, ctypes.byref(blob_out)):  # UI_FORBIDDEN
+        raise ctypes.WinError()
+    try:
+        return ctypes.string_at(blob_out.pbData, blob_out.cbData)
+    finally:
+        kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+        kernel32.LocalFree(ctypes.cast(blob_out.pbData, ctypes.c_void_p))
+
+
+SECRETS = CONF / "secrets"
+
+
+def secret_get(name: str) -> str | None:
+    path = SECRETS / f"{name}.dpapi"
+    if not path.exists():
+        return None
+    try:
+        return _dpapi(path.read_bytes(), protect=False).decode()
+    except OSError as err:
+        say(f"cannot decrypt {path} ({err}): `{NAME} secret set {name}` again")
+        return None
+
+
+def secret_cmd(args: list[str]) -> int:
+    if not WINDOWS:
+        die("secrets are stored this way on Windows only; on macOS use the profile's CLAUDE_TOKEN_CMD and varda/extra.toml")
+    if args[:1] == ["list"]:
+        for name in secret_names():
+            print(f"{'set' if (SECRETS / f'{name}.dpapi').exists() else '-- '}  {name}")
+        return 0
+    if len(args) != 2 or args[0] not in ("set", "rm") or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", args[1]):
+        die(f"usage: {NAME} secret set NAME | {NAME} secret rm NAME | {NAME} secret list")
+    path = SECRETS / f"{args[1]}.dpapi"
+    if args[0] == "rm":
+        path.unlink(missing_ok=True)
+        return 0
+    import getpass
+    value = getpass.getpass(f"{args[1]} (not echoed): ").strip()
+    if not value:
+        die("empty value: nothing stored")
+    SECRETS.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(_dpapi(value.encode(), protect=True))
+    say(f"{args[1]} stored in {path} (DPAPI, this Windows user only)")
+    if args[1] not in secret_names():
+        say(f"add {args[1]} to SECRETS in profile.env (and reinstall) for the boxes to get it")
+    return 0
 
 
 # ---------------------------------------------------------------- sessions
@@ -258,28 +406,28 @@ def allow_route(repo: Path) -> None:
     agent to it, so a session works from any folder without editing routes by hand."""
     files = [VARDA_CONFIG]
     try:
-        central = tomllib.loads(VARDA_CONFIG.read_text())
+        central = tomllib.loads(VARDA_CONFIG.read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError):
         return
     files += [Path(os.path.expanduser(p)) for p in central.get("include", [])]
     for path in files:
         try:
-            routes = tomllib.loads(path.read_text()).get("routes", [])
+            routes = tomllib.loads(path.read_text(encoding="utf-8")).get("routes", [])
         except (OSError, tomllib.TOMLDecodeError):
             continue
         for route in routes:
             glob = route.get("glob") or route.get("path") or ""
-            if not glob or not _glob_re(os.path.expanduser(glob)).match(str(repo)):
+            if not glob or not _glob_re(os.path.expanduser(glob).replace("\\", "/")).match(repo.as_posix()):
                 continue
             if NAME in route.get("agents", []):
                 return
-            text = path.read_text()
+            text = path.read_text(encoding="utf-8")
             pattern = re.compile(rf'(glob\s*=\s*{re.escape(json.dumps(glob))}[^\[]*?\nagents\s*=\s*\[[^\]\n]*?)\s*\]')
             new, n = pattern.subn(lambda m: f'{m.group(1)}, "{NAME}"]', text, count=1)
             if n != 1:
                 die(f"route {glob!r} in {path} does not allow agent {NAME}: add it to its agents")
             shutil.copy(path, path.with_name(path.name + f".bak-{NAME}-{time.strftime('%Y%m%d-%H%M%S')}"))
-            path.write_text(new)
+            path.write_text(new, encoding="utf-8")
             say(f"allowed {NAME} on route {glob!r} ({path})")
             return
 
@@ -300,7 +448,7 @@ def project_config(repo: Path) -> dict:
     """The fork's projects/<repo name>.toml for the session's repo: extra egress and env (secrets
     resolved on the host). It lives in the installed copy, never in the repo a box can write."""
     path = SHARE / "projects" / f"{repo.name}.toml"
-    return tomllib.loads(path.read_text()) if path.exists() else {}
+    return tomllib.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
 def resolve_secret(name: str, value: str) -> str | None:
@@ -312,7 +460,7 @@ def resolve_secret(name: str, value: str) -> str | None:
         vault, title, field = value[len("pass://"):].split("/", 2)
     except ValueError:
         die(f"{name}: {value!r} is not pass://<vault>/<item title>/<field>")
-    out = subprocess.run(["pass-cli", "item", "view", "--vault-name", vault, "--item-title", title, "--field", field],
+    out = subprocess.run([exe("pass-cli"), "item", "view", "--vault-name", vault, "--item-title", title, "--field", field],
                          capture_output=True, text=True)
     if out.returncode != 0 or not out.stdout.strip():
         say(f"{name} not set: cannot read {value} from Proton Pass ({out.stderr.strip()[:200] or 'empty'})")
@@ -325,16 +473,21 @@ def session_env(conf: dict, mode: str, sessions: Path) -> str | None:
     through the VNIL_ENV credential and exports it. Returns the file path."""
     if mode not in conf.get("env_modes", ["dev", "infra"]):
         return None
-    lines, names = [], []
+    values = {}
     for name, value in (conf.get("env") or {}).items():
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
             die(f"projects: {name!r} is not an environment variable name")
         resolved = resolve_secret(name, str(value))
         if resolved is not None:
-            lines.append(f"export {name}={shlex.quote(resolved)}")
-            names.append(name)
-    if not lines:
+            values[name] = resolved
+    if not values:
         return None
+    names = list(values)
+    if WINDOWS:  # no files to stage in a processcontainer: base64 JSON, for start.ps1, through the env
+        os.environ["VNIL_ENV_B64"] = base64.b64encode(json.dumps(values).encode()).decode()
+        say(f"env for this session: {', '.join(names)}")
+        return None
+    lines = [f"export {name}={shlex.quote(value)}" for name, value in values.items()]
     fd, path = tempfile.mkstemp(dir=sessions, prefix="env.")
     os.write(fd, ("\n".join(lines) + "\n").encode())
     os.close(fd)
@@ -344,7 +497,7 @@ def session_env(conf: dict, mode: str, sessions: Path) -> str | None:
 
 def add_task_egress(task_path: Path, hosts: list[str]) -> None:
     """Merge hosts into the task's `egress:` list (varda keeps it for every launch and resume)."""
-    text = task_path.read_text()
+    text = task_path.read_text(encoding="utf-8")
     _, front, body = text.split("---", 2)
     lines = front.strip("\n").splitlines()
     if "egress:" in lines:
@@ -359,18 +512,36 @@ def add_task_egress(task_path: Path, hosts: list[str]) -> None:
         missing = hosts
         lines += ["egress:"] + [f"- {h}" for h in hosts]
     if missing:
-        task_path.write_text("---\n" + "\n".join(lines) + "\n---" + body)
+        task_path.write_text("---\n" + "\n".join(lines) + "\n---" + body, encoding="utf-8")
         say(f"task egress += {', '.join(missing)}")
 
 
 def task_file(task_id: str) -> tuple[Path, dict[str, str]]:
-    out = subprocess.run(["varda", "task", "resolve", task_id], capture_output=True, text=True)
+    out = subprocess.run([exe("varda"), "task", "resolve", task_id], capture_output=True, text=True)
     if out.returncode != 0 or not out.stdout.strip():
         die(f"no task {task_id} (see: varda task list)")
     path = Path(out.stdout.strip())
-    front = path.read_text().split("---", 2)[1] if path.read_text().startswith("---") else ""
+    front = path.read_text(encoding="utf-8").split("---", 2)[1] if path.read_text(encoding="utf-8").startswith("---") else ""
     fields = dict(re.findall(r"^(\w+):[ \t]*(.*)$", front, re.M))
     return path, fields
+
+
+def windows_session_env(mode: str, port: int, token: str) -> None:
+    """Windows: varda takes credentials `from_env` only, so this process carries this session's
+    values (template.windows.toml lists them) into the one varda it starts."""
+    os.environ.update(GCP_BROKER_URL=f"http://127.0.0.1:{port}/mcp", GCP_BROKER_TOKEN=token,
+                      VNIL_AGENT=os.environ.get("VNIL_AGENT", "claude"))
+    codex_auth = HOME / ".codex" / "auth.json"
+    if codex_auth.exists():
+        os.environ["CODEX_AUTH_B64"] = base64.b64encode(codex_auth.read_bytes()).decode()
+    for name in secret_names(mode):
+        value = os.environ.get(name) or secret_get(name)
+        if value:
+            os.environ[name] = value
+        elif name == "CLAUDE_CODE_OAUTH_TOKEN" and os.environ["VNIL_AGENT"] == "claude":
+            say(f"no Claude token: run `claude setup-token` on the host, then `{NAME} secret set CLAUDE_CODE_OAUTH_TOKEN`")
+        else:
+            say(f"{name} not set for this session (`{NAME} secret set {name}`)")
 
 
 def session(mode: str, tenant: str | None, task: str | None, description: str | None, task_id: str | None) -> int:
@@ -381,7 +552,7 @@ def session(mode: str, tenant: str | None, task: str | None, description: str | 
             die(f"task {task_id} has no project")
         repo = Path(fields["project"])
         if fields.get("assignee") != NAME:  # e.g. a task started by another launcher
-            moved = subprocess.run(["varda", "task", "update", task_id, "--set-agent", NAME, "--project", str(repo),
+            moved = subprocess.run([exe("varda"), "task", "update", task_id, "--set-agent", NAME, "--project", str(repo),
                                     "--yes"], capture_output=True, text=True)
             if moved.returncode != 0:
                 die(f"cannot assign task {task_id} to {NAME}: {moved.stderr.strip()}")
@@ -395,10 +566,10 @@ def session(mode: str, tenant: str | None, task: str | None, description: str | 
     elif tenant:
         die("--tenant is for infra: the dev box has no cloud access")
     if shutil.which("gcp-broker") is None:
-        die("gcp-broker is not installed (install.sh installs it)")
+        die("gcp-broker is not installed (install.sh / install.ps1 installs it)")
     allow_route(repo)
     if tenant:
-        if subprocess.call(["gcp-broker", "status", "--tenant", tenant], stdout=subprocess.DEVNULL,
+        if subprocess.call([exe("gcp-broker"), "status", "--tenant", tenant], stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL) != 0 and not login(tenant):
             die(f"tenant {tenant} cannot mint a token; rerun `{NAME} setup <email>`")
         state["repos"][str(repo)] = tenant
@@ -422,12 +593,12 @@ def session(mode: str, tenant: str | None, task: str | None, description: str | 
     os.close(fd)
     log = open(sessions / f"broker-{port}.log", "w")
     scope = ["--tenant", tenant] if tenant else ["--git-only"]
-    broker = subprocess.Popen(["gcp-broker", "serve", *scope, "--repo", str(repo), "--port", str(port)],
+    broker = subprocess.Popen([exe("gcp-broker"), "serve", *scope, "--repo", str(repo), "--port", str(port)],
                               env=os.environ | {"GCP_BROKER_BEARER_TOKEN": token}, stdout=log, stderr=log)
     try:
         for _ in range(100):
             if broker.poll() is not None:
-                die(f"the broker exited: {Path(log.name).read_text()[-2000:]}")
+                die(f"the broker exited: {Path(log.name).read_text(encoding="utf-8")[-2000:]}")
             with socket.socket() as s:
                 if s.connect_ex(("127.0.0.1", port)) == 0:
                     break
@@ -437,19 +608,21 @@ def session(mode: str, tenant: str | None, task: str | None, description: str | 
         what = f"tenant {tenant} + git" if tenant else "git only"
         say(f"{mode} box: {repo} | gcp-broker ({what}) on 127.0.0.1:{port} (log {log.name})")
         os.environ.update(GCP_BROKER_PORT=str(port), GCP_BROKER_TOKEN_FILE=token_file, VNIL_MODE=mode)
+        if WINDOWS:
+            windows_session_env(mode, port, token)
         sandbox = f"{NAME}-{mode}"
         if task_id:
             current = fields.get("sandbox", "")
             if current != sandbox:
-                if subprocess.call(["varda", "task", "set-sandbox", sandbox, task_id], stdout=subprocess.DEVNULL) != 0:
+                if subprocess.call([exe("varda"), "task", "set-sandbox", sandbox, task_id], stdout=subprocess.DEVNULL) != 0:
                     die(f"cannot move task {task_id} to {sandbox}")
                 say(f"task {task_id} moves from {current or '(route default)'} to {sandbox} (same repo, same conversation)")
             if hosts:
                 add_task_egress(task_path, hosts)
             os.environ["VNIL_CONTINUE"] = "1"
-            return subprocess.call(["varda", "task", "resume", "--interactive", "--fresh", task_id])
+            return subprocess.call([exe("varda"), "task", "resume", "--interactive", "--fresh", task_id])
         egress = ",".join(dict.fromkeys(hosts))
-        return subprocess.call(["varda", "task", "add", task or f"{NAME} {mode}", *([description] if description else []),
+        return subprocess.call([exe("varda"), "task", "add", task or f"{NAME} {mode}", *([description] if description else []),
                                 *(["--egress", egress] if egress else []), "--project", str(repo), "--agent", NAME,
                                 "--sandbox", sandbox, "--exec", "--interactive", "--reuse"])
     finally:
@@ -467,6 +640,12 @@ def session(mode: str, tenant: str | None, task: str | None, description: str | 
 
 
 def image() -> int:
+    if WINDOWS:  # no image: the boxes run the pinned toolchain, provisioned on the host
+        rc = subprocess.call([exe("uv"), "run", "--quiet", "--python", "3.13", str(SHARE / "windows" / "toolchain.py"),
+                              "install", "--optional", "--varda-home", str(VARDA_HOME)])
+        if rc == 0:
+            render()
+        return rc
     tag = P.get("IMAGE", "vnil-agents:latest")
     if subprocess.call(["docker", "build", "-t", tag, str(SHARE / "image")]) != 0:
         return 1
@@ -476,13 +655,31 @@ def image() -> int:
     return rc or save.wait()
 
 
+def windows_build_ok() -> bool:
+    """MXC needs the October 2026 update: below UBR 9711 git, Node and Rust fail in the container
+    (microsoft/mxc#1464)."""
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion") as key:
+        build = int(winreg.QueryValueEx(key, "CurrentBuild")[0])
+        ubr = int(winreg.QueryValueEx(key, "UBR")[0])
+    ok = build > 26300 or (build >= 26100 and ubr >= 9711)
+    print(f"{'ok ' if ok else '-- '} windows    build {build}.{ubr}{'' if ok else ': needs 26100/26200.9711 or later (Windows Update)'}")
+    return ok
+
+
 def doctor() -> int:
     ok = True
-    for tool in ("varda", "msb", "gcp-broker", "gcloud", "git", "docker"):
+    tools = ("varda", "gcp-broker", "gcloud", "git", "uv") if WINDOWS else ("varda", "msb", "gcp-broker", "gcloud", "git", "docker")
+    for tool in tools:
         found = shutil.which(tool)
         ok &= bool(found) or tool == "docker"
         print(f"{'ok ' if found else '-- '} {tool:10} {found or 'missing'}")
-    included = VARDA_CONFIG.exists() and BLOCK_BEGIN in VARDA_CONFIG.read_text()
+    if WINDOWS:
+        ok &= windows_build_ok()
+        for name in secret_names():
+            stored = bool(os.environ.get(name) or (SECRETS / f"{name}.dpapi").exists())
+            print(f"{'ok ' if stored else '-- '} secret     {name}{'' if stored else f': {NAME} secret set {name}'}")
+    included = VARDA_CONFIG.exists() and BLOCK_BEGIN in VARDA_CONFIG.read_text(encoding="utf-8")
     print(f"{'ok ' if included else '-- '} varda      {VARDA_CONFIG} {'has the ' + NAME + ' block' if included else f'has no {NAME} block: run {NAME} setup'}")
     state = read_state()
     print(f"    tenant     default {state.get('default_tenant') or P.get('DEFAULT_TENANT') or '(none)'}; {len(state['repos'])} repo(s) remembered")
@@ -504,7 +701,7 @@ def take(args: list[str], *flags: str) -> str | None:
 
 def main(argv: list[str]) -> int:
     args = list(argv)
-    commands = {"setup", "dev", "infra", "image", "doctor", "render", "help", "-h", "--help"}
+    commands = {"setup", "dev", "infra", "image", "doctor", "render", "secret", "help", "-h", "--help"}
     if args and args[0] == "session":
         args.pop(0)
         if not args or args[0] not in ("dev", "infra"):
@@ -528,6 +725,8 @@ def main(argv: list[str]) -> int:
         return 0
     if cmd == "image":
         return image()
+    if cmd == "secret":
+        return secret_cmd(args)
     if cmd == "doctor":
         return doctor()
     agent = take(args, "--agent", "-a")
