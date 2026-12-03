@@ -4,8 +4,8 @@ through gcp-broker, no internet). Runs from the installed copy (~/.local/share/<
 from a checkout a box can write.
 
   vnil setup EMAIL [--tenant NAME] [--projects a,b] [--regions r1,r2] [--default]
-  vnil dev   [--agent claude|codex|sh] ["task"] ["description"]
-  vnil infra [--tenant NAME] [--agent claude|codex|sh] ["task"] ["description"]
+  vnil dev   [--agent claude|codex|sh] [--egress h1,h2] ["task"] ["description"]
+  vnil infra [--tenant NAME] [--agent claude|codex|sh] [--egress h1,h2] ["task"] ["description"]
   vnil image                       build the box image and load it into msb
   vnil doctor                      check the host side
   vnil "task"                      = the profile's DEFAULT_MODE
@@ -213,7 +213,9 @@ def install_block(text: str) -> None:
 
 
 def varda_task(mode: str, task: str, repo: Path, description: str | None = None) -> int:
+    egress = os.environ.get("VNIL_EGRESS", "")
     return subprocess.call(["varda", "task", "add", task, *([description] if description else []),
+                            *(["--egress", egress] if egress else []),
                             "--project", str(repo), "--agent", f"{NAME}-{mode}",
                             "--sandbox", f"{NAME}-{mode}", "--exec", "--interactive", "--reuse"])
 
@@ -353,6 +355,9 @@ def main(argv: list[str]) -> int:
         if agent not in ("claude", "codex", "sh"):
             die("--agent is claude, codex or sh")
         os.environ["VNIL_AGENT"] = agent
+    egress = take(args, "--egress", "-e")
+    if egress:  # extra exact hosts for this session only, e.g. an API the code under work calls
+        os.environ["VNIL_EGRESS"] = egress
     tenant = take(args, "--tenant", "-t")
     if len(args) > 2:
         die(f'usage: {NAME} [dev|infra] [options] ["task name"] ["description"]')
