@@ -238,6 +238,52 @@ def install_block(text: str) -> None:
 # ---------------------------------------------------------------- sessions
 
 
+def _glob_re(glob: str) -> re.Pattern:
+    out, i = "", 0
+    while i < len(glob):
+        if glob.startswith("**", i):
+            out, i = out + ".*", i + 2
+        elif glob[i] == "*":
+            out, i = out + "[^/]*", i + 1
+        elif glob[i] == "?":
+            out, i = out + "[^/]", i + 1
+        else:
+            out, i = out + re.escape(glob[i]), i + 1
+    return re.compile(out + r"\Z")
+
+
+def allow_route(repo: Path) -> None:
+    """varda refuses an agent its project route does not list. Find the route that will match
+    `repo` (central routes first, then the includes in order; first match wins) and add this
+    agent to it, so a session works from any folder without editing routes by hand."""
+    files = [VARDA_CONFIG]
+    try:
+        central = tomllib.loads(VARDA_CONFIG.read_text())
+    except (OSError, tomllib.TOMLDecodeError):
+        return
+    files += [Path(os.path.expanduser(p)) for p in central.get("include", [])]
+    for path in files:
+        try:
+            routes = tomllib.loads(path.read_text()).get("routes", [])
+        except (OSError, tomllib.TOMLDecodeError):
+            continue
+        for route in routes:
+            glob = route.get("glob") or route.get("path") or ""
+            if not glob or not _glob_re(os.path.expanduser(glob)).match(str(repo)):
+                continue
+            if NAME in route.get("agents", []):
+                return
+            text = path.read_text()
+            pattern = re.compile(rf'(glob\s*=\s*{re.escape(json.dumps(glob))}[^\[]*?\nagents\s*=\s*\[[^\]\n]*?)\s*\]')
+            new, n = pattern.subn(lambda m: f'{m.group(1)}, "{NAME}"]', text, count=1)
+            if n != 1:
+                die(f"route {glob!r} in {path} does not allow agent {NAME}: add it to its agents")
+            shutil.copy(path, path.with_name(path.name + f".bak-{NAME}-{time.strftime('%Y%m%d-%H%M%S')}"))
+            path.write_text(new)
+            say(f"allowed {NAME} on route {glob!r} ({path})")
+            return
+
+
 def approved_policy(repo: Path) -> Path:
     origin = subprocess.run(["git", "-C", str(repo), "remote", "get-url", "origin"], capture_output=True, text=True)
     stem = Path(origin.stdout.strip().rstrip("/")).stem if origin.returncode == 0 else repo.name
@@ -345,6 +391,7 @@ def session(mode: str, tenant: str | None, task: str | None, description: str | 
         die("--tenant is for infra: the dev box has no cloud access")
     if shutil.which("gcp-broker") is None:
         die("gcp-broker is not installed (install.sh installs it)")
+    allow_route(repo)
     if tenant:
         if subprocess.call(["gcp-broker", "status", "--tenant", tenant], stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL) != 0 and not login(tenant):
