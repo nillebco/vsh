@@ -568,7 +568,9 @@ def office_drive() -> list[str]:
     if not token.exists():
         die(f"no gdrive token at {token}: sign in first (gdrive login ... -t {token})")
     sheets = [arg for sid in P.get("OFFICE_SHEETS", "").split() for arg in ("--sheet", sid)]
-    return ["--gdrive-token", str(token)] + (["--gdrive-app-id", P["GDRIVE_APP_ID"]] if P.get("GDRIVE_APP_ID") else []) + sheets
+    # Office work publishes straight to the default branch (a knowledge base has no PRs).
+    pushes = [arg for b in P.get("OFFICE_PUSH", "main").split() for arg in ("--allow-push", b)]
+    return ["--gdrive-token", str(token)] + (["--gdrive-app-id", P["GDRIVE_APP_ID"]] if P.get("GDRIVE_APP_ID") else []) + sheets + pushes
 
 
 def session(mode: str, tenant: str | None, task: str | None, description: str | None, task_id: str | None) -> int:

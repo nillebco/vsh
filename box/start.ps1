@@ -51,6 +51,9 @@ instead of ``git fetch``, ``git pull`` and ``git push``; commit, branch, merge a
 git_push publishes one branch and never main/master/release/*: work on a feature branch and
 ask the human to open the PR.
 "@
+if ($mode -eq "office") {
+    $instructions += "`nIn this office box git_push may also publish main (fast-forward only): the repo is`nmeant to be published directly, after the human confirms. git_fetch and rebase first.`n"
+}
 # The profile's extra mounts (knowledge bases, vaults...): tell the agent they exist.
 if ($env:VNIL_MOUNTS) {
     $instructions += "`nAlso mounted (shared with the host, read them for context): $($env:VNIL_MOUNTS -replace ';', ' ')`n"
