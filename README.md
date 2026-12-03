@@ -9,7 +9,7 @@ that never mix internet access with cloud credentials:
 | Egress | PyPI, GitHub (fetch), the model APIs, the host (for the broker) | the model APIs, the host (for the broker) | the model APIs, the host (for the broker) |
 | git fetch / pull / push | through the broker | through the broker | through the broker |
 | Google Cloud | none | through [gcp-broker](https://github.com/nillebco/gcp-broker) on the host, as an MCP server | none |
-| Google Drive | none | none | only the files you pick in the Google Picker, through the broker ([gdrive](https://github.com/nillebco/gdrive), `drive.file`) |
+| Google Drive | none | none | only the files you pick in the Google Picker, through the broker ([gdrive](https://github.com/nillebco/gdrive), `drive.file`); the spreadsheets in `OFFICE_SHEETS`, each write approved |
 | Credentials in the box | a per-session broker token, agent logins | a per-session broker token, agent logins | a per-session broker token, agent logins |
 
 No box holds a git or Google token. Each session starts a gcp-broker on the host for the
