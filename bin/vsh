@@ -468,8 +468,11 @@ def resolve_secret(name: str, value: str) -> str | None:
         vault, title, field = value[len("pass://"):].split("/", 2)
     except ValueError:
         die(f"{name}: {value!r} is not pass://<vault>/<item title>/<field>")
+    env = dict(os.environ)
+    if P.get("PASS_SESSION_DIR"):
+        env["PROTON_PASS_SESSION_DIR"] = str(Path(P["PASS_SESSION_DIR"]).expanduser())
     out = subprocess.run([exe("pass-cli"), "item", "view", "--vault-name", vault, "--item-title", title, "--field", field],
-                         capture_output=True, text=True)
+                         capture_output=True, text=True, env=env)
     if out.returncode != 0 or not out.stdout.strip():
         say(f"{name} not set: cannot read {value} from Proton Pass ({out.stderr.strip()[:200] or 'empty'})")
         return None
