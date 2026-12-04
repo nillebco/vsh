@@ -58,6 +58,21 @@ if ($mode -eq "office") {
 if ($env:VSH_MOUNTS) {
     $instructions += "`nAlso mounted (shared with the host, read them for context): $($env:VSH_MOUNTS -replace ';', ' ')`n"
 }
+# The project's secrets (VSH_SECRETS="NAME:reverse NAME:mitm"): varda's injector adds the values on
+# the host; the box only gets where to send requests, or a placeholder.
+if ($env:VSH_SECRETS) {
+    $instructions += "`nProject secrets: their values never enter this box; varda adds them on the host, per request,`nfor their declared hosts only. Never ask for, print or hard-code a value.`n"
+    foreach ($s in ($env:VSH_SECRETS -split ' ' | Where-Object { $_ })) {
+        $name, $kind = $s -split ':', 2
+        if ($kind -eq "mitm") {
+            $instructions += "- ${name}: `$env:$name holds a placeholder: use it as the token with the usual client (HTTPS_PROXY does the rest).`n"
+        } else {
+            $instructions += "- ${name}: send plain HTTP requests to `$env:${name}_BASE_URL (it stands for the API's base URL; no key needed).`n"
+        }
+    }
+    Say "project secrets (injected by varda): $($env:VSH_SECRETS)"
+}
+Remove-Item Env:VSH_SECRETS -ErrorAction SilentlyContinue
 Set-Content -Encoding UTF8 (Join-Path $claudeHome "CLAUDE.md") $instructions
 Set-Content -Encoding UTF8 (Join-Path $codexHome "AGENTS.md") $instructions
 
@@ -76,7 +91,33 @@ if ($env:GCP_BROKER_URL -and $env:GCP_BROKER_TOKEN) {
 }
 [IO.File]::WriteAllText($cfg, $text)
 
-# The project's env (secrets included), resolved on the host for this session only.
+# MITM secrets: varda stages a per-task CA and points the OpenSSL variables at a bundle and
+# NODE_EXTRA_CA_CERTS at the CA. schannel clients (git's default backend, .NET, PowerShell) read the
+# Windows store only, so the CA goes into this user's Root store. Windows may ask to confirm a new
+# root: certutil runs bounded, so a dialog nobody can answer does not hold the session.
+$ca = $env:NODE_EXTRA_CA_CERTS
+if ($ca -and $ca.EndsWith("varda-task-ca.pem") -and (Test-Path -LiteralPath $ca)) {
+    try {
+        $psi = New-Object Diagnostics.ProcessStartInfo "certutil.exe", "-user -f -addstore Root `"$ca`""
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $p = [Diagnostics.Process]::Start($psi)
+        if (-not $p.WaitForExit(20000)) {
+            $p.Kill()
+            Say "varda's task CA: certutil did not finish in 20s (a confirmation dialog?); schannel clients will not trust the injector"
+        } elseif ($p.ExitCode -eq 0) {
+            Say "varda's task CA trusted in this user's Root store (MITM secrets)"
+        } else {
+            Say "varda's task CA: certutil failed ($($p.ExitCode)); schannel clients will not trust the injector"
+        }
+    } catch {
+        Say "varda's task CA: could not run certutil ($($_.Exception.Message))"
+    }
+}
+
+# The project's [env], resolved on the host for this session only (secrets belong in [secrets]).
 if ($env:VSH_ENV_B64) {
     $vars = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:VSH_ENV_B64)) | ConvertFrom-Json
     foreach ($p in $vars.PSObject.Properties) { Set-Item -Path "Env:$($p.Name)" -Value $p.Value }
