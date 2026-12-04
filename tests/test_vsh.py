@@ -169,6 +169,20 @@ class VshTest(unittest.TestCase):
             {"secrets": {"X": {"fnox": "X", "hosts": ["h"], "command": "cat k"}}},  # not from a project
             {"secrets": {"X": {"fnox": "X", "hosts": ["h"], "mode": "proxy"}}},
             {"secrets": {"X": {"fnox": "X", "hosts": ["h"], "modes": ["prod"]}}},
+            # what varda refuses at config load (one such entry stops every varda session)
+            {"secrets": {"X": {"fnox": "X", "hosts": ["h"], "placeholder_prefix": "gh_"}}},  # reverse
+            {"secrets": {"X": {"fnox": "X", "hosts": ["h"], "header": 5}}},
+            {"secrets": {"X": {"fnox": "X", "hosts": ["h"], "header": "x api key"}}},
+            {"secrets": {"X": {"fnox": "X", "hosts": ["h"], "header": "x-api-key\r\nEvil: 1"}}},
+            {"secrets": {"X": {"fnox": "X", "hosts": ["h"], "paths": "/v1/"}}},
+            {"secrets": {"X": {"fnox": "X", "hosts": ["h"], "paths": ["v1"]}}},
+            {"secrets": {"X": {"fnox": "X", "hosts": ["h"], "paths": ["/a/../b"]}}},
+            {"secrets": {"X": {"fnox": "X", "hosts": ["https://h"]}}},
+            {"secrets": {"X": {"fnox": "X", "hosts": ["*.h.com"]}}},
+            {"secrets": {"X": {"fnox": "X", "hosts": ["h:0"]}}},
+            {"secrets": {"X": {"fnox": "-X", "hosts": ["h"]}}},
+            {"secrets": {"X": {"fnox": "X", "hosts": ["h"], "mode": "mitm", "placeholder_prefix": "a b"}}},
+            {"secrets": {"X": {"fnox": "X", "hosts": ["h"], "modes": [1]}}},
         ]
         for conf in bad:
             with self.subTest(conf=conf), self.assertRaises(SystemExit):
