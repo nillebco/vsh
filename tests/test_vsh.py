@@ -129,6 +129,14 @@ class VshTest(unittest.TestCase):
         self.assertEqual(os.environ["VSH_PASS_SESSION_DIR"], str(self.home / ".config" / "proton-pass-work"))
         self.assertNotIn("pat-login", self.log.read_text())  # no PAT login without PASS_SCOPE
 
+    def test_pass_scope_wins_over_pass_session_dir(self) -> None:
+        profile = (self.share / "profile.env").read_text()
+        (self.share / "profile.env").write_text(profile + "PASS_SESSION_DIR=~/.config/proton-pass-work\n")
+        vsh = self.load()
+        vsh.pass_session()
+        self.assertEqual(os.environ["VSH_PASS_SESSION_DIR"], "/fake/session/adc")
+        self.assertIn("pat-login adc", self.log.read_text())
+
     def test_no_pass_settings_leave_fnox_on_its_own_login(self) -> None:
         profile = (self.share / "profile.env").read_text().replace("PASS_SCOPE=adc\n", "PASS_SCOPE=\n")
         (self.share / "profile.env").write_text(profile)

@@ -619,7 +619,10 @@ def pass_session() -> None:
     scope = P.get("PASS_SCOPE")
     if not scope:
         if P.get("PASS_SESSION_DIR"):
-            os.environ["VSH_PASS_SESSION_DIR"] = str(Path(P["PASS_SESSION_DIR"]).expanduser())
+            session_dir = Path(P["PASS_SESSION_DIR"]).expanduser()
+            if not session_dir.is_dir():
+                say(f"PASS_SESSION_DIR {session_dir} does not exist: [secrets] will fail to resolve")
+            os.environ["VSH_PASS_SESSION_DIR"] = str(session_dir)
         return
     login = shutil.which("pass-cli-pat-login")
     if not login:
