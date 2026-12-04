@@ -139,14 +139,16 @@ modes = ["dev"]                 # boxes that get it (default: dev)
 - **mitm**, for clients whose base URL cannot change (gh, git, uv): the box gets
   `FIELDPULSE=vplaceholder_…`, `HTTPS_PROXY` and a per-task CA. `start.sh` also puts the CA in
   the system store (`update-ca-certificates`); on Windows `start.ps1` adds it to the user's Root
-  store, for schannel clients.
+  store, for schannel clients. Both remove the CAs of earlier tasks.
 
 `vsh render` (also run by install and, when a project's secrets changed, by the session) writes
 them into the managed varda block as `[sandboxes.<NAME>-<mode>.secrets.NAME]`, with the fork's
 `fnox.toml` as the fnox scope: varda accepts a secret catalog from its central config only. Each
 session selects the project's secrets for its box (`varda task add --secret NAME`); `--id`
-updates the task's list for the box it moves to. One secret name has one definition across
-`projects/`. The agent's instructions list the secrets and how to call them.
+updates the task's list for the box it moves to, in the repo's task definition too
+(`.varda/tasks/`, which varda re-reads at every dispatch). One secret name has one definition
+across `projects/`, and an entry varda would refuse (a bad host, header or path, a
+`placeholder_prefix` without `mode = "mitm"`) fails the render, not every varda session. The agent's instructions list the secrets and how to call them.
 
 Keep `modes` to the dev box unless the infra box must call the API: a secret gives that box a
 path to the API's host through the injector.
