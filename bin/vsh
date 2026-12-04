@@ -675,16 +675,22 @@ def session_env(conf: dict, mode: str, sessions: Path) -> str | None:
 
 
 def edit_task_list(task_path: Path, key: str, add: list[str], remove: list[str] = ()) -> tuple[list[str], list[str]]:
-    """Merge `add` into (and drop `remove` from) a top-level list of the task's frontmatter
-    (`egress:`, `secrets:`; varda keeps them for every launch and resume). Returns (added, removed)."""
+    """Merge `add` into (and drop `remove` from) a top-level list of one task file's frontmatter
+    (`egress:`, `secrets:`). Returns (added, removed). Refuses a shape it cannot edit safely."""
     text = task_path.read_text(encoding="utf-8")
+    if not text.startswith("---") or text.count("---") < 2:
+        die(f"{task_path}: no frontmatter, cannot set the task's {key}")
     _, front, body = text.split("---", 2)
     lines = front.strip("\n").splitlines()
+    if any(line.startswith(f"{key}:") and line.rstrip() != f"{key}:" for line in lines):
+        die(f"{task_path}: `{key}:` is not a block list (`{key}:` then `- item` lines): edit it by hand")
     if f"{key}:" in lines:
         at = lines.index(f"{key}:")
         end = at + 1
         while end < len(lines) and lines[end].startswith("- "):
             end += 1
+        if end < len(lines) and lines[end].lstrip().startswith("- "):
+            die(f"{task_path}: `{key}:` is indented differently: edit it by hand")
         current = [line[2:].strip() for line in lines[at + 1:end]]
         del lines[at:end]
     else:
@@ -699,8 +705,48 @@ def edit_task_list(task_path: Path, key: str, add: list[str], remove: list[str] 
     return added, removed
 
 
+def task_definition(task_path: Path) -> Path | None:
+    """The repo-local DEFINITION of a task (<project>/.varda/tasks/<id>-*.md or <id>.md), when there
+    is one. varda re-reads its bounds (egress, secrets) at every dispatch, so an edit to the
+    operations copy alone would be reverted by the next resume."""
+    front = task_path.read_text(encoding="utf-8").split("---", 2)[1]
+    fields = dict(re.findall(r"^(\w+):[ \t]*(.*)$", front, re.M))
+    project = fields.get("mother_project") or fields.get("project")
+    task_id = fields.get("id", "").strip()
+    if not project or not task_id.isdigit():
+        return None
+    store = Path(project.strip().strip("'\"")) / ".varda" / "tasks"
+    if not store.is_dir():
+        return None
+    try:
+        if task_path.resolve().is_relative_to(store.resolve()):
+            return None  # task_path is the definition itself
+    except OSError:
+        pass
+    found = []
+    for path in sorted(store.glob("*.md")):
+        if path.name == f"{task_id}.md" or path.name.startswith(f"{task_id}-"):
+            head = path.read_text(encoding="utf-8").split("---", 2)
+            if len(head) == 3 and re.search(rf"^id:[ \t]*{task_id}[ \t]*$", head[1], re.M):
+                found.append(path)
+    if len(found) > 1:
+        die(f"task {task_id}: several definitions in {store} ({', '.join(p.name for p in found)}): varda refuses it too")
+    return found[0] if found else None
+
+
+def edit_task_bounds(task_path: Path, key: str, add: list[str], remove: list[str] = ()) -> tuple[list[str], list[str]]:
+    """edit_task_list on the task's repo DEFINITION (when there is one: it wins at dispatch) and on
+    its operations copy, so a resume keeps the edit. Returns what changed in the effective list."""
+    definition = task_definition(task_path)
+    changed = edit_task_list(definition, key, add, remove) if definition else None
+    state = edit_task_list(task_path, key, add, remove)
+    if definition and changed != ([], []):
+        say(f"task {key} also written to its definition {definition}")
+    return changed if definition else state
+
+
 def add_task_egress(task_path: Path, hosts: list[str]) -> None:
-    added, _ = edit_task_list(task_path, "egress", hosts)
+    added, _ = edit_task_bounds(task_path, "egress", hosts)
     if added:
         say(f"task egress += {', '.join(added)}")
 
@@ -845,7 +891,7 @@ def session(mode: str, tenant: str | None, task: str | None, description: str | 
             if hosts:
                 add_task_egress(task_path, hosts)
             # This box's secrets in, the project's others out: their sandbox does not list them.
-            added, removed = edit_task_list(task_path, "secrets", chosen, [n for n in declared if n not in chosen])
+            added, removed = edit_task_bounds(task_path, "secrets", chosen, [n for n in declared if n not in chosen])
             if added or removed:
                 say(f"task secrets: {' '.join(['+' + n for n in added] + ['-' + n for n in removed])}")
             os.environ["VSH_CONTINUE"] = "1"

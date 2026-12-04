@@ -214,6 +214,50 @@ class VshTest(unittest.TestCase):
 
     # ------------------------------------------------------------ task list edits
 
+    def definition_task(self, front: str = "") -> tuple[Path, Path]:
+        """A task's operations copy and its repo DEFINITION (<repo>/.varda/tasks/12-t.md)."""
+        store = self.repo / ".varda" / "tasks"
+        store.mkdir(parents=True)
+        definition = store / "12-t.md"
+        definition.write_text(f"---\nid: 12\nproject: {self.repo}\nassignee: vsh\n{front}sandbox: vsh-infra\n---\n\n# t\n")
+        (store / "120-other.md").write_text(f"---\nid: 120\nproject: {self.repo}\n---\n\n# other\n")
+        state = self.tmp / "12-t.md"
+        state.write_text(f"---\nid: 12\nstatus: review\nproject: {self.repo}\nassignee: vsh\nsandbox: vsh-infra\n"
+                         f"operator_secret_sandbox: vsh-infra\n{front}---\n\n# t\n")
+        return state, definition
+
+    def test_bounds_are_written_through_to_the_definition(self) -> None:
+        vsh = self.load()
+        state, definition = self.definition_task("secrets:\n- OLD\n")
+        self.assertEqual(vsh.task_definition(state), definition)
+        self.assertIsNone(vsh.task_definition(definition))  # the definition itself
+        self.assertEqual(vsh.edit_task_bounds(state, "secrets", ["NEW"], ["OLD"]), (["NEW"], ["OLD"]))
+        self.assertEqual(vsh.edit_task_bounds(state, "egress", ["a.example.com"]), (["a.example.com"], []))
+        for path in (state, definition):
+            text = path.read_text()
+            self.assertIn("secrets:\n- NEW\n", text)
+            self.assertNotIn("OLD", text)
+            self.assertIn("egress:\n- a.example.com\n", text)
+        self.assertNotIn("secrets", (self.repo / ".varda" / "tasks" / "120-other.md").read_text())
+
+    def test_two_definitions_for_one_id_are_refused(self) -> None:
+        vsh = self.load()
+        state, definition = self.definition_task()
+        (definition.parent / "12.md").write_text(definition.read_text())
+        with self.assertRaises(SystemExit):
+            vsh.edit_task_bounds(state, "secrets", ["NEW"])
+
+    def test_a_list_it_cannot_edit_is_refused(self) -> None:
+        vsh = self.load()
+        for front in ("secrets: [OLD]\n", "secrets:\n  - OLD\n"):
+            with self.subTest(front=front):
+                task = self.tmp / "9-t.md"
+                task.write_text(f"---\nid: 9\n{front}---\n\n# t\n")
+                with self.assertRaises(SystemExit):
+                    vsh.edit_task_list(task, "secrets", ["NEW"])
+                self.assertIn(front, task.read_text())  # untouched
+
+
     def test_edit_task_list(self) -> None:
         vsh = self.load()
         task = self.tmp / "7-task.md"
@@ -284,6 +328,14 @@ class VshTest(unittest.TestCase):
         task.write_text(task.read_text().replace("sandbox: vsh-infra", "sandbox: vsh-dev"))
         self.run_session("infra", "12")
         self.assertNotIn("secrets:", task.read_text())
+
+    def test_moving_a_task_with_a_repo_definition_updates_both(self) -> None:
+        self.project("fieldpulse-etl", FIELDPULSE)
+        state, definition = self.definition_task()
+        os.environ["VSH_TEST_TASK"] = str(state)
+        self.run_session("dev", "12")
+        self.assertIn("secrets:\n- FIELDPULSE\n", state.read_text())
+        self.assertIn("secrets:\n- FIELDPULSE\n", definition.read_text())
 
 
 if __name__ == "__main__":
