@@ -601,7 +601,7 @@ def secrets_block() -> str:
         if mode not in catalog:
             continue
         out += [f"[sandboxes.{NAME}-{mode}.secrets_scope]", f"fnox_config = {toml_value(str(manifest))}"]
-        if P.get("PASS_SCOPE"):
+        if P.get("PASS_SCOPE") or P.get("PASS_SESSION_DIR"):
             out += [f"[sandboxes.{NAME}-{mode}.secrets_scope.env]",
                     'PROTON_PASS_SESSION_DIR = "${env:VSH_PASS_SESSION_DIR}"']
         out.append("")
@@ -613,10 +613,13 @@ def secrets_block() -> str:
 
 
 def pass_session() -> None:
-    """PASS_SCOPE: a pass-cli session logged in with that scope's vault-scoped token, for the
-    fnox runs of this session's secrets (varda reads its dir from VSH_PASS_SESSION_DIR)."""
+    """The pass-cli session for the fnox runs of this session's secrets (varda reads its dir from
+    VSH_PASS_SESSION_DIR): PASS_SCOPE logs in with that scope's vault-scoped token; without it,
+    PASS_SESSION_DIR names an existing session (e.g. a work account), as for pass:// [env] values."""
     scope = P.get("PASS_SCOPE")
     if not scope:
+        if P.get("PASS_SESSION_DIR"):
+            os.environ["VSH_PASS_SESSION_DIR"] = str(Path(P["PASS_SESSION_DIR"]).expanduser())
         return
     login = shutil.which("pass-cli-pat-login")
     if not login:

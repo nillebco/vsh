@@ -116,6 +116,30 @@ class VshTest(unittest.TestCase):
 
     # ------------------------------------------------------------ catalog
 
+    def test_pass_session_dir_scopes_fnox_without_pass_scope(self) -> None:
+        """No PASS_SCOPE: PASS_SESSION_DIR (an existing work-account session) scopes fnox, like [env]."""
+        profile = (self.share / "profile.env").read_text().replace("PASS_SCOPE=adc\n", "PASS_SCOPE=\n")
+        (self.share / "profile.env").write_text(profile + "PASS_SESSION_DIR=~/.config/proton-pass-work\n")
+        self.project("fieldpulse-etl", FIELDPULSE)
+        vsh = self.load()
+        conf = tomllib.loads(vsh.build_config())
+        self.assertEqual(conf["sandboxes"]["vsh-dev"]["secrets_scope"]["env"],
+                         {"PROTON_PASS_SESSION_DIR": "${env:VSH_PASS_SESSION_DIR}"})
+        vsh.pass_session()
+        self.assertEqual(os.environ["VSH_PASS_SESSION_DIR"], str(self.home / ".config" / "proton-pass-work"))
+        self.assertNotIn("pat-login", self.log.read_text())  # no PAT login without PASS_SCOPE
+
+    def test_no_pass_settings_leave_fnox_on_its_own_login(self) -> None:
+        profile = (self.share / "profile.env").read_text().replace("PASS_SCOPE=adc\n", "PASS_SCOPE=\n")
+        (self.share / "profile.env").write_text(profile)
+        self.project("fieldpulse-etl", FIELDPULSE)
+        vsh = self.load()
+        conf = tomllib.loads(vsh.build_config())
+        self.assertNotIn("env", conf["sandboxes"]["vsh-dev"]["secrets_scope"])
+        vsh.pass_session()
+        self.assertNotIn("VSH_PASS_SESSION_DIR", os.environ)
+
+
     def test_render_writes_sandbox_secrets_and_scope(self) -> None:
         self.project("fieldpulse-etl", FIELDPULSE)
         self.project("other", '[secrets.GH]\nfnox = "GITHUB_PAT"\nhosts = ["api.github.com", "github.com"]\n'

@@ -111,7 +111,8 @@ default tenant, Windows secrets). A fork can add:
   from Proton Pass on the host and shipped into the box, with a warning: move it to `[secrets]`.
 - `fnox.toml`: the [fnox](https://github.com/jdx/fnox) manifest the projects' `[secrets]` name
   ([example](examples/fnox.toml)), installed with the copy; `PASS_SCOPE` in `profile.env` logs
-  fnox's pass-cli in with that scope's vault-scoped token (`pass-cli-pat-login SCOPE`).
+  fnox's pass-cli in with that scope's vault-scoped token (`pass-cli-pat-login SCOPE`); without
+  it, `PASS_SESSION_DIR` (an existing session, e.g. a work account) is used, as for `[env]`.
 
 Keep `upstream` pointing here and `git pull upstream main` to take fixes.
 
