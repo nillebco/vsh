@@ -58,17 +58,43 @@ if ($mode -eq "office") {
 if ($env:VSH_MOUNTS) {
     $instructions += "`nAlso mounted (shared with the host, read them for context): $($env:VSH_MOUNTS -replace ';', ' ')`n"
 }
-# The project's secrets (VSH_SECRETS="NAME:reverse NAME:mitm"): varda's injector adds the values on
-# the host; the box only gets where to send requests, or a placeholder.
+# The npm registry tokens of this session (`npm = true` secrets): a reference to the placeholder in
+# the user's npmrc, never a value; the block is rewritten every session (a stale `${NAME}` line
+# would make every npm command fail once NAME is no longer set).
+$npmrc = if ($env:NPM_CONFIG_USERCONFIG) { $env:NPM_CONFIG_USERCONFIG } else { Join-Path $HOME ".npmrc" }
+$npmBegin = "# >>> vsh: npm registry tokens (rewritten every session) >>>"
+$npmEnd = "# <<< vsh <<<"
+if (Test-Path $npmrc) {
+    $kept = @(); $inBlock = $false
+    foreach ($l in (Get-Content $npmrc)) {
+        if ($l -eq $npmBegin) { $inBlock = $true; continue }
+        if ($inBlock -and $l -eq $npmEnd) { $inBlock = $false; continue }
+        if (-not $inBlock) { $kept += $l }
+    }
+    Set-Content -Encoding UTF8 $npmrc $kept
+}
+# The project's secrets (VSH_SECRETS="NAME:reverse NAME:mitm NAME:mitm:npm=host1,host2"): varda's
+# injector adds the values on the host; the box only gets where to send requests, or a placeholder.
 if ($env:VSH_SECRETS) {
     $instructions += "`nProject secrets: their values never enter this box; varda adds them on the host, per request,`nfor their declared hosts only. Never ask for, print or hard-code a value.`n"
+    $npmLines = @()
     foreach ($s in ($env:VSH_SECRETS -split ' ' | Where-Object { $_ })) {
-        $name, $kind = $s -split ':', 2
+        $name, $kind, $extra = $s -split ':', 3
         if ($kind -eq "mitm") {
-            $instructions += "- ${name}: `$env:$name holds a placeholder: use it as the token with the usual client (HTTPS_PROXY does the rest).`n"
+            $line = "`$env:$name holds a placeholder: use it as the token with the usual client (HTTPS_PROXY does the rest)."
         } else {
-            $instructions += "- ${name}: send plain HTTP requests to `$env:${name}_BASE_URL (it stands for the API's base URL; no key needed).`n"
+            $line = "send plain HTTP requests to `$env:${name}_BASE_URL (it stands for the API's base URL; no key needed)."
         }
+        if ($kind -eq "mitm" -and $extra -like "npm=*") {
+            $npmHosts = ($extra.Substring(4) -split ',' | Where-Object { $_ })
+            foreach ($h in $npmHosts) { $npmLines += "//$h/:_authToken=`${$name}" }
+            $line += " npm already sends it to $($npmHosts -join ', ') (user npmrc)."
+        }
+        $instructions += "- ${name}: $line`n"
+    }
+    if ($npmLines) {
+        Add-Content -Encoding UTF8 $npmrc (@($npmBegin) + $npmLines + @($npmEnd))
+        Say "npm registry tokens (placeholders) in $npmrc"
     }
     Say "project secrets (injected by varda): $($env:VSH_SECRETS)"
 }

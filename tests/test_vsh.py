@@ -33,6 +33,14 @@ header = "x-api-key"
 LOG_LEVEL = "debug"
 """
 
+NPM_TOKEN = """
+[secrets.NODE_AUTH_TOKEN]
+fnox = "GITHUB_PACKAGES_TOKEN"
+hosts = ["npm.pkg.github.com"]
+mode = "mitm"
+npm = true
+"""
+
 FAKE_VARDA = """#!/bin/sh
 # records each call: argv and the session env vsh exported
 log="$VSH_TEST_LOG"
@@ -170,6 +178,22 @@ class VshTest(unittest.TestCase):
         self.assertTrue(vsh.rendered_current(text))
         self.assertIn("[sandboxes.vsh-dev.secrets.FIELDPULSE]", self.varda_config.read_text())
 
+    def test_profile_secrets_render_without_vsh_keys(self) -> None:
+        (self.share / "secrets.toml").write_text(NPM_TOKEN)
+        self.project("fieldpulse-etl", FIELDPULSE)
+        dev = tomllib.loads(self.load().build_config())["sandboxes"]["vsh-dev"]
+        self.assertEqual(dev["secrets"]["NODE_AUTH_TOKEN"],
+                         {"fnox": "GITHUB_PACKAGES_TOKEN", "hosts": ["npm.pkg.github.com"], "mode": "mitm"})
+        self.assertIn("FIELDPULSE", dev["secrets"])
+
+    def test_profile_and_project_one_name_one_definition(self) -> None:
+        (self.share / "secrets.toml").write_text(NPM_TOKEN)
+        self.project("a", NPM_TOKEN.replace("npm.pkg.github.com", "registry.example.com"))
+        with self.assertRaises(SystemExit):
+            self.load().build_config()
+        self.project("a", NPM_TOKEN)
+        self.load().build_config()
+
     def test_no_secrets_no_block_and_no_manifest_needed(self) -> None:
         (self.share / "fnox.toml").unlink()
         self.project("plain", 'egress = ["a.example.com"]\n[env]\nX = "1"\n')
@@ -218,6 +242,10 @@ class VshTest(unittest.TestCase):
             {"secrets": {"X": {"fnox": "-X", "hosts": ["h"]}}},
             {"secrets": {"X": {"fnox": "X", "hosts": ["h"], "mode": "mitm", "placeholder_prefix": "a b"}}},
             {"secrets": {"X": {"fnox": "X", "hosts": ["h"], "modes": [1]}}},
+            {"secrets": {"X": {"fnox": "X", "hosts": ["h"], "npm": True}}},                    # reverse
+            {"secrets": {"X": {"fnox": "X", "hosts": ["h"], "mode": "mitm", "npm": "yes"}}},
+            {"secrets": {"X": {"fnox": "X", "hosts": ["h:8443"], "mode": "mitm", "npm": True}}},
+            {"secrets": {"X": {"fnox": "X", "hosts": ["10.0.0.1"], "mode": "mitm", "npm": True}}},
         ]
         for conf in bad:
             with self.subTest(conf=conf), self.assertRaises(SystemExit):
@@ -335,6 +363,30 @@ class VshTest(unittest.TestCase):
         self.assertNotIn("FIELDPULSE", envfile)
         # the session rendered the catalog the selection needs
         self.assertIn("[sandboxes.vsh-dev.secrets.FIELDPULSE]", self.varda_config.read_text())
+
+    def test_profile_secrets_join_every_dev_session(self) -> None:
+        """secrets.toml: selected whatever the repo (here one without projects/<repo>.toml)."""
+        (self.share / "secrets.toml").write_text(NPM_TOKEN)
+        lines = self.run_session("dev")
+        add = next(line for line in lines if line.startswith("ARGV [task] [add]"))
+        self.assertIn("[--secret] [NODE_AUTH_TOKEN]", add)
+        self.assertIn("VSH_SECRETS=NODE_AUTH_TOKEN:mitm:npm=npm.pkg.github.com ", lines[lines.index(add) + 1])
+        self.assertIn("[sandboxes.vsh-dev.secrets.NODE_AUTH_TOKEN]", self.varda_config.read_text())
+
+    def test_profile_and_project_secrets_together(self) -> None:
+        (self.share / "secrets.toml").write_text(NPM_TOKEN)
+        self.project("fieldpulse-etl", FIELDPULSE)
+        lines = self.run_session("dev")
+        add = next(line for line in lines if line.startswith("ARGV [task] [add]"))
+        self.assertIn("[--secret] [NODE_AUTH_TOKEN] [--secret] [FIELDPULSE]", add)
+        self.assertIn("VSH_SECRETS=NODE_AUTH_TOKEN:mitm:npm=npm.pkg.github.com FIELDPULSE:reverse ",
+                      lines[lines.index(add) + 1])
+
+    def test_profile_and_project_disagreeing_stop_the_session(self) -> None:
+        (self.share / "secrets.toml").write_text(NPM_TOKEN)
+        self.project("fieldpulse-etl", NPM_TOKEN.replace('mode = "mitm"\nnpm = true', 'mode = "mitm"'))
+        with self.assertRaises(SystemExit):
+            self.run_session("dev")
 
     def test_infra_session_does_not_get_a_dev_only_secret(self) -> None:
         self.project("fieldpulse-etl", FIELDPULSE)

@@ -109,6 +109,9 @@ default tenant, Windows secrets). A fork can add:
   (below). `[env]` sets non-secret variables in the box; `env_modes` (default dev and infra) says
   which boxes get them. A `pass://<vault>/<item title>/<field>` value in `[env]` is still read
   from Proton Pass on the host and shipped into the box, with a warning: move it to `[secrets]`.
+- `secrets.toml`: `[secrets.NAME]` that every session of their `modes` selects, whatever the
+  repo, e.g. a package registry token ([example](examples/secrets.toml)). Same keys as in
+  `projects/`; a name declared in both must have the same definition.
 - `fnox.toml`: the [fnox](https://github.com/jdx/fnox) manifest the projects' `[secrets]` name
   ([example](examples/fnox.toml)), installed with the copy; `PASS_SCOPE` in `profile.env` logs
   fnox's pass-cli in with that scope's vault-scoped token (`pass-cli-pat-login SCOPE`); without
@@ -141,6 +144,11 @@ modes = ["dev"]                 # boxes that get it (default: dev)
   `FIELDPULSE=vplaceholder_…`, `HTTPS_PROXY` and a per-task CA. `start.sh` also puts the CA in
   the system store (`update-ca-certificates`); on Windows `start.ps1` adds it to the user's Root
   store, for schannel clients. Both remove the CAs of earlier tasks.
+- **npm registries**: `npm = true` (mitm only) also writes `//<host>/:_authToken=${NAME}` for each
+  host into the box's user npmrc, rewritten every session, so npm sends the placeholder as
+  `Authorization: Bearer` and the injector swaps in the value. npm trusts the task CA through
+  `NODE_EXTRA_CA_CERTS`. Reverse mode does not fit a registry: it answers with absolute tarball
+  URLs.
 
 `vsh render` (also run by install and, when a project's secrets changed, by the session) writes
 them into the managed varda block as `[sandboxes.<NAME>-<mode>.secrets.NAME]`, with the fork's

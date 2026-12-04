@@ -81,4 +81,40 @@ echo "-- 6. VSH_ENV_B64 still exported"
 run VSH_ENV_B64="$(printf 'export LOG_LEVEL=debug\n' | base64 | tr -d '\n')"
 check "env exported to the agent" "grep -q '^LOG_LEVEL=debug' /tmp/agent.out"
 
+echo "-- 7. npm registry token: a placeholder reference in the user npmrc, rewritten every session"
+export HOME=/tmp/npmhome; rm -rf "$HOME"; mkdir -p "$HOME"
+printf 'fund=false\n' > "$HOME/.npmrc"
+run VSH_SECRETS="NODE_AUTH_TOKEN:mitm:npm=npm.pkg.github.com,npm.example.com GH:mitm"
+check "agent started" "grep -q '^ARGV claude' /tmp/agent.out"
+check "npmrc references the placeholder" "grep -qxF '//npm.pkg.github.com/:_authToken=\${NODE_AUTH_TOKEN}' \$HOME/.npmrc"
+check "one line per host" "grep -qxF '//npm.example.com/:_authToken=\${NODE_AUTH_TOKEN}' \$HOME/.npmrc"
+check "only npm secrets get a line" "! grep -q 'GH' \$HOME/.npmrc"
+check "user settings kept" "grep -qx 'fund=false' \$HOME/.npmrc"
+check "instructions: npm" "grep -q 'NODE_AUTH_TOKEN holds a placeholder.*npm already sends it to npm.pkg.github.com, npm.example.com' /tmp/home/claude/CLAUDE.md"
+# What npm sends: a fake registry on npm.pkg.github.com:80 (this container's /etc/hosts) logs the
+# Authorization header; varda's injector expects `Bearer <placeholder>` (its default header).
+cat > /tmp/registry.py <<'PY'
+import http.server
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        open("/tmp/registry.log", "a").write(f"{self.path} {self.headers.get('Authorization')}\n")
+        self.send_response(404); self.send_header("Content-Length", "0"); self.end_headers()
+    def log_message(self, *args):
+        pass
+http.server.HTTPServer(("127.0.0.1", 80), H).serve_forever()
+PY
+echo "127.0.0.1 npm.pkg.github.com" >> /etc/hosts
+python3 /tmp/registry.py & registry=$!
+sleep 1
+(cd /work/proj && NODE_AUTH_TOKEN=vplaceholder_x timeout 60 npm view @scope/pkg version \
+   --registry http://npm.pkg.github.com/ --fetch-retries=0 >/dev/null 2>&1)
+kill "$registry" 2>/dev/null
+check "npm sends Authorization: Bearer <placeholder>" "grep -q 'Bearer vplaceholder_x\$' /tmp/registry.log"
+run VSH_SECRETS="NODE_AUTH_TOKEN:mitm:npm=npm.pkg.github.com"
+check "no duplicate block" "[ \"\$(grep -c '_authToken' \$HOME/.npmrc)\" = 1 ]"
+run
+check "next session without it: block removed" "! grep -q '_authToken\|vsh' \$HOME/.npmrc"
+check "user settings still kept" "grep -qx 'fund=false' \$HOME/.npmrc"
+check "npm still works without NODE_AUTH_TOKEN" "(cd /work/proj && npm config get fund >/dev/null 2>&1)"
+
 if [ "$fail" = 0 ]; then echo "ALL OK"; else echo "--- last start.log"; cat /tmp/start.log; exit 1; fi
