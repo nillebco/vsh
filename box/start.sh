@@ -63,6 +63,7 @@ for d in $extra; do
 done
 [ -s "$skills/.vsh-mounted" ] && echo "vsh: skills from the mounted folders: $(tr '\n' ' ' < "$skills/.vsh-mounted")" >&2
 [ "$mode" = office ] && printf '\nIn this office box git_push may also publish main (fast-forward only): the repo is\nmeant to be published directly, after the human confirms. git_fetch and rebase first.\n' >> "$CLAUDE_CONFIG_DIR/CLAUDE.md"
+printf '\nNo password manager here: fnox and pass-cli have no session in this box. A command that\nwants fnox exec runs on the host (ask the human); an API key the box needs is declared as a\nproject secret on the host (below, when the project has some).\n' >> "$CLAUDE_CONFIG_DIR/CLAUDE.md"
 # The npm registry tokens of this session (`npm = true` secrets): written into the user's npmrc as
 # a reference to the placeholder, never a value. The block is rewritten every session: a stale
 # `${NAME}` line would make every npm command fail once NAME is no longer set.

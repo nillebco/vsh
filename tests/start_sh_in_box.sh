@@ -91,6 +91,7 @@ check "one line per host" "grep -qxF '//npm.example.com/:_authToken=\${NODE_AUTH
 check "only npm secrets get a line" "! grep -q 'GH' \$HOME/.npmrc"
 check "user settings kept" "grep -qx 'fund=false' \$HOME/.npmrc"
 check "instructions: npm" "grep -q 'NODE_AUTH_TOKEN holds a placeholder.*npm already sends it to npm.pkg.github.com, npm.example.com' /tmp/home/claude/CLAUDE.md"
+check "instructions: no fnox here" "grep -q 'No password manager here' /tmp/home/claude/CLAUDE.md"
 # What npm sends: a fake registry on npm.pkg.github.com:80 (this container's /etc/hosts) logs the
 # Authorization header; varda's injector expects `Bearer <placeholder>` (its default header).
 cat > /tmp/registry.py <<'PY'

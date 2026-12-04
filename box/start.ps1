@@ -58,6 +58,7 @@ if ($mode -eq "office") {
 if ($env:VSH_MOUNTS) {
     $instructions += "`nAlso mounted (shared with the host, read them for context): $($env:VSH_MOUNTS -replace ';', ' ')`n"
 }
+$instructions += "`nNo password manager here: fnox and pass-cli have no session in this box. A command that`nwants fnox exec runs on the host (ask the human); an API key the box needs is declared as a`nproject secret on the host (below, when the project has some).`n"
 # The npm registry tokens of this session (`npm = true` secrets): a reference to the placeholder in
 # the user's npmrc, never a value; the block is rewritten every session (a stale `${NAME}` line
 # would make every npm command fail once NAME is no longer set).
