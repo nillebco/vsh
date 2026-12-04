@@ -66,12 +66,14 @@ $npmrc = if ($env:NPM_CONFIG_USERCONFIG) { $env:NPM_CONFIG_USERCONFIG } else { J
 $npmBegin = "# >>> vsh: npm registry tokens (rewritten every session) >>>"
 $npmEnd = "# <<< vsh <<<"
 if (Test-Path $npmrc) {
-    $kept = @(); $inBlock = $false
+    $kept = @(); $block = $null
     foreach ($l in (Get-Content $npmrc)) {
-        if ($l -eq $npmBegin) { $inBlock = $true; continue }
-        if ($inBlock -and $l -eq $npmEnd) { $inBlock = $false; continue }
-        if (-not $inBlock) { $kept += $l }
+        if ($null -eq $block -and $l -eq $npmBegin) { $block = @($l); continue }
+        if ($null -ne $block -and $l -eq $npmEnd) { $block = $null; continue }
+        if ($null -ne $block) { $block += $l } else { $kept += $l }
     }
+    # A begin marker without its end is not our block: keep those lines.
+    if ($null -ne $block) { $kept += $block }
     Set-Content -Encoding UTF8 $npmrc $kept
 }
 # The project's secrets (VSH_SECRETS="NAME:reverse NAME:mitm NAME:mitm:npm=host1,host2"): varda's
