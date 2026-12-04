@@ -200,6 +200,18 @@ class VshTest(unittest.TestCase):
         self.assertIn("move it to [secrets.API_KEY]", err.getvalue())
         self.assertNotIn("LOG_LEVEL", err.getvalue())
 
+    def test_toml_value_escapes_or_refuses(self) -> None:
+        vsh = self.load()
+        for value in ['a"b\\c', "del\x7f nl\n tab\t nul\x00 é", ["/v1/", "x"]]:
+            with self.subTest(value=value):
+                rendered = vsh.toml_value(value)
+                self.assertNotIn("\x7f", rendered)
+                self.assertEqual(tomllib.loads(f"k = {rendered}")["k"], value)
+        import datetime
+        for value in [datetime.datetime(2026, 1, 1), 5, True, {"a": "b"}]:
+            with self.subTest(value=value), self.assertRaises(SystemExit):
+                vsh.toml_value(value)
+
     # ------------------------------------------------------------ task list edits
 
     def test_edit_task_list(self) -> None:

@@ -571,9 +571,16 @@ def secrets_catalog() -> dict[str, dict[str, dict]]:
 
 
 def toml_value(value) -> str:
+    """A string or a list of strings as TOML; anything else is refused (project_secrets lets
+    nothing else through). Control characters, DEL included, are escaped."""
     if isinstance(value, list):
         return "[" + ", ".join(toml_value(v) for v in value) + "]"
-    return json.dumps(value)  # a JSON string is a valid TOML basic string
+    if not isinstance(value, str):
+        die(f"cannot render {type(value).__name__} {value!r} into the varda block")
+    escaped = "".join(
+        "\\\\" if c == "\\" else '\\"' if c == '"' else f"\\u{ord(c):04x}" if ord(c) < 0x20 or ord(c) == 0x7F else c
+        for c in value)
+    return f'"{escaped}"'
 
 
 def secrets_block() -> str:
