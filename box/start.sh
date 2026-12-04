@@ -129,16 +129,43 @@ codex_save() {
   rm -rf "$session_home"
 }
 # codex is not exec'd: start.sh outlives it to save its new files and drop the session home.
+# It runs as an async child that `wait` waits for: sh runs a trap only once its foreground child
+# has exited, so a stop (TERM/HUP/INT) would never reach a foreground codex before the SIGKILL.
+# Without job control the child stays in this process group, still the tty's foreground group,
+# so interactive codex keeps the terminal; its stdin is passed on fd 3 because sh would give an
+# async child /dev/null. (sh also starts it with INT ignored; codex sets its own INT handler.)
+# The exit code is codex's own (128+N when a signal killed it).
+forward() {
+  got="$1"
+  [ -n "${codex_pid:-}" ] && kill -s "$1" "$codex_pid" 2>/dev/null
+}
 run_codex() {
-  codex "$@"
+  got=""
+  codex_pid=""
+  trap 'forward TERM' TERM
+  trap 'forward HUP' HUP
+  trap 'forward INT' INT
+  exec 3<&0
+  codex "$@" <&3 3<&- &
+  codex_pid=$!
+  exec 3<&-
+  [ -n "$got" ] && kill -s "$got" "$codex_pid" 2>/dev/null   # a signal that came before the pid
+  wait "$codex_pid"
   rc=$?
+  # A trapped signal interrupts `wait` (status 128+N) before codex has exited: wait again for its
+  # own status. 127: codex had already been reaped, keep what the first wait returned.
+  while [ -n "$got" ]; do
+    got=""
+    wait "$codex_pid"
+    status=$?
+    [ "$status" = 127 ] || rc=$status
+  done
+  trap '' TERM HUP INT   # codex is gone: let the save finish
   codex_save
   exit "$rc"
 }
 if [ "$agent" = codex ]; then
   codex_home
-  # TERM/HUP (box stopped): still drop the login; the session home is in RAM anyway.
-  trap 'codex_save; exit 143' TERM HUP
 fi
 codex_auth_b64=""
 if [ "$batch" = --batch ]; then  # varda non-interactive run: the prompt arrives on stdin
