@@ -17,9 +17,12 @@ mkdir -p "$CLAUDE_CONFIG_DIR" "$CODEX_HOME" && chmod 700 "$CLAUDE_CONFIG_DIR" "$
 [ -f "$CLAUDE_CONFIG_DIR/.claude.json" ] || \
   printf '{"hasCompletedOnboarding":true,"bypassPermissionsModeAccepted":true,"theme":"dark"}' \
   > "$CLAUDE_CONFIG_DIR/.claude.json"
-if [ -n "${CODEX_AUTH_B64:-}" ]; then
-  (umask 077; printf %s "$CODEX_AUTH_B64" | base64 -d > "$CODEX_HOME/auth.json")
-fi
+# codex's login (ChatGPT access + refresh token) never lands in $CODEX_HOME: that is the rw mount
+# every box of the profile shares, so a token left there would outlive the session and reach any
+# later box. It is staged in a per-session home (codex_home below); drop any copy left there
+# by an earlier version of this script. Kept out of the environment of everything start.sh runs.
+rm -f "$CODEX_HOME/auth.json"
+codex_auth_b64="${CODEX_AUTH_B64:-}"
 unset CODEX_AUTH_B64
 cfg="$CODEX_HOME/config.toml"
 touch "$cfg"
@@ -89,9 +92,85 @@ unset VSH_ENV_B64
 
 cd "$project" || exit 1
 agent="${VSH_AGENT:-claude}"
+
+# codex runs on a per-session CODEX_HOME in RAM (/dev/shm, else /tmp; gone with the box) that holds
+# auth.json and links every other entry to the persistent home: conversations, history and config
+# stay in the mount. Files codex creates or replaces there go back to the mount when it exits;
+# auth.json never does (a token codex refreshes is dropped: the next session stages the host's).
+codex_home() {
+  persist="$CODEX_HOME"
+  for base in /dev/shm "${TMPDIR:-/tmp}"; do
+    [ -d "$base" ] && [ -w "$base" ] && session_home="$(mktemp -d "$base/codex-home.XXXXXX")" && break
+  done
+  [ -n "${session_home:-}" ] || { echo "vsh: no private place for the codex login; codex starts logged out" >&2; return; }
+  chmod 700 "$session_home"
+  mkdir -p "$persist/sessions" "$persist/archived_sessions" "$persist/log"
+  touch "$persist/history.jsonl"
+  for e in "$persist"/* "$persist"/.[!.]* "$persist"/..?*; do
+    [ -e "$e" ] || [ -L "$e" ] || continue
+    [ "$(basename "$e")" = auth.json ] && continue
+    ln -s "$e" "$session_home/$(basename "$e")"
+  done
+  if [ -n "$codex_auth_b64" ]; then
+    (umask 077; printf %s "$codex_auth_b64" | base64 -d > "$session_home/auth.json")
+  fi
+  CODEX_HOME="$session_home"
+}
+# After codex: what it created, or wrote over a link, goes back to the mount (never auth.json).
+codex_save() {
+  [ -n "${session_home:-}" ] || return 0
+  for e in "$session_home"/* "$session_home"/.[!.]* "$session_home"/..?*; do
+    [ -e "$e" ] || [ -L "$e" ] || continue
+    [ -L "$e" ] && continue
+    name="$(basename "$e")"
+    [ "$name" = auth.json ] && continue
+    rm -rf "${persist:?}/$name" && mv "$e" "$persist/$name"
+  done
+  rm -rf "$session_home"
+}
+# codex is not exec'd: start.sh outlives it to save its new files and drop the session home.
+# It runs as an async child that `wait` waits for: sh runs a trap only once its foreground child
+# has exited, so a stop (TERM/HUP/INT) would never reach a foreground codex before the SIGKILL.
+# Without job control the child stays in this process group, still the tty's foreground group,
+# so interactive codex keeps the terminal; its stdin is passed on fd 3 because sh would give an
+# async child /dev/null. (sh also starts it with INT ignored; codex sets its own INT handler.)
+# The exit code is codex's own (128+N when a signal killed it).
+forward() {
+  got="$1"
+  [ -n "${codex_pid:-}" ] && kill -s "$1" "$codex_pid" 2>/dev/null
+}
+run_codex() {
+  got=""
+  codex_pid=""
+  trap 'forward TERM' TERM
+  trap 'forward HUP' HUP
+  trap 'forward INT' INT
+  exec 3<&0
+  codex "$@" <&3 3<&- &
+  codex_pid=$!
+  exec 3<&-
+  [ -n "$got" ] && kill -s "$got" "$codex_pid" 2>/dev/null   # a signal that came before the pid
+  wait "$codex_pid"
+  rc=$?
+  # A trapped signal interrupts `wait` (status 128+N) before codex has exited: wait again for its
+  # own status. 127: codex had already been reaped, keep what the first wait returned.
+  while [ -n "$got" ]; do
+    got=""
+    wait "$codex_pid"
+    status=$?
+    [ "$status" = 127 ] || rc=$status
+  done
+  trap '' TERM HUP INT   # codex is gone: let the save finish
+  codex_save
+  exit "$rc"
+}
+if [ "$agent" = codex ]; then
+  codex_home
+fi
+codex_auth_b64=""
 if [ "$batch" = --batch ]; then  # varda non-interactive run: the prompt arrives on stdin
   case "$agent" in
-    codex) exec codex exec --cd "$project" --sandbox danger-full-access --skip-git-repo-check - ;;
+    codex) run_codex exec --cd "$project" --sandbox danger-full-access --skip-git-repo-check - ;;
     *)     exec claude -p --permission-mode bypassPermissions ;;
   esac
 fi
@@ -105,7 +184,7 @@ if [ -n "${VSH_CONTINUE:-}" ]; then
   case "$agent" in
     codex) if [ -n "$(ls -A "$CODEX_HOME/sessions" 2>/dev/null)" ]; then
              echo "vsh: continuing the last codex conversation" >&2
-             exec codex resume --last --dangerously-bypass-approvals-and-sandbox -C "$project"
+             run_codex resume --last --dangerously-bypass-approvals-and-sandbox -C "$project"
            fi ;;
     *)     if ls "$CLAUDE_CONFIG_DIR/projects/$slug"/*.jsonl >/dev/null 2>&1; then
              echo "vsh: continuing the last conversation in $project" >&2
@@ -115,6 +194,6 @@ if [ -n "${VSH_CONTINUE:-}" ]; then
   echo "vsh: no earlier conversation for $project here: starting the task afresh" >&2
 fi
 case "$agent" in
-  codex) exec codex --no-daemon --dangerously-bypass-approvals-and-sandbox -C "$project" ${prompt:+"$prompt"} ;;
+  codex) run_codex --no-daemon --dangerously-bypass-approvals-and-sandbox -C "$project" ${prompt:+"$prompt"} ;;
   *)     exec claude ${prompt:+"$prompt"} --permission-mode bypassPermissions ;;
 esac
