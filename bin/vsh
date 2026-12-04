@@ -483,6 +483,8 @@ SECRET_KEYS = {"fnox", "hosts", "header", "mode", "paths", "placeholder_prefix",
 
 
 TCHAR = re.compile(r"[A-Za-z0-9!#$%&'*+.^_`|~-]+")
+# What Rust's trim() removes in ASCII (Python's strip() also drops U+001C-U+001F, which varda keeps).
+ASCII_WS = " \t\n\x0b\x0c\r"
 PATH_CHARS = re.compile(r"[A-Za-z0-9/._~!$&'()*+,;=:@-]*")
 
 
@@ -532,7 +534,7 @@ def project_secrets(conf: dict, origin: str) -> dict[str, dict]:
         if "header" in entry:
             header = entry["header"]
             if not isinstance(header, str) or "\r" in header or "\n" in header \
-                    or not TCHAR.fullmatch(header.split(":", 1)[0].strip()):
+                    or not TCHAR.fullmatch(header.split(":", 1)[0].strip(ASCII_WS)):
                 die(f"{where}: `header` is `Header-Name` or `Header-Name: prefix`")
         if "paths" in entry:
             paths = entry["paths"]

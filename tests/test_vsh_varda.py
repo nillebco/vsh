@@ -34,6 +34,7 @@ CORPUS = [
     ('fnox = "F"\nhosts = ["a.example.com"]\nheader = 5', True),
     ('fnox = "F"\nhosts = ["a.example.com"]\npaths = "/v1/"', True),
     ('fnox = "F"\nhosts = ["a.example.com"]\nheader = "x api"', True),
+    ('fnox = "F"\nhosts = ["a.example.com"]\nheader = "\\u001fx-api-key"', True),
     ('fnox = "F"\nhosts = ["https://a.example.com"]', True),
     ('fnox = "F"\nhosts = ["*.example.com"]', True),
     ('fnox = "F"\nhosts = ["a.example.com:0"]', True),

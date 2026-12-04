@@ -174,6 +174,9 @@ class VshTest(unittest.TestCase):
             {"secrets": {"X": {"fnox": "X", "hosts": ["h"], "header": 5}}},
             {"secrets": {"X": {"fnox": "X", "hosts": ["h"], "header": "x api key"}}},
             {"secrets": {"X": {"fnox": "X", "hosts": ["h"], "header": "x-api-key\r\nEvil: 1"}}},
+            # Python's strip() drops U+001C-U+001F, Rust's trim() keeps them: varda refuses these
+            {"secrets": {"X": {"fnox": "X", "hosts": ["h"], "header": "\x1fx-api-key"}}},
+            {"secrets": {"X": {"fnox": "X", "hosts": ["h"], "header": "x-api-key\x1c: Bearer"}}},
             {"secrets": {"X": {"fnox": "X", "hosts": ["h"], "paths": "/v1/"}}},
             {"secrets": {"X": {"fnox": "X", "hosts": ["h"], "paths": ["v1"]}}},
             {"secrets": {"X": {"fnox": "X", "hosts": ["h"], "paths": ["/a/../b"]}}},
