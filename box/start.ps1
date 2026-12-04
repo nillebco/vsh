@@ -93,27 +93,58 @@ if ($env:GCP_BROKER_URL -and $env:GCP_BROKER_TOKEN) {
 
 # MITM secrets: varda stages a per-task CA and points the OpenSSL variables at a bundle and
 # NODE_EXTRA_CA_CERTS at the CA. schannel clients (git's default backend, .NET, PowerShell) read the
-# Windows store only, so the CA goes into this user's Root store. Windows may ask to confirm a new
-# root: certutil runs bounded, so a dialog nobody can answer does not hold the session.
-$ca = $env:NODE_EXTRA_CA_CERTS
-if ($ca -and $ca.EndsWith("varda-task-ca.pem") -and (Test-Path -LiteralPath $ca)) {
+# Windows store only, so the CA goes into this user's Root store, and the CAs of earlier tasks (their
+# keys died with them; varda names them O="varda (per-task, ephemeral)") leave it. Windows may ask to
+# confirm a change to Root: certutil runs bounded, so a dialog nobody can answer does not hold the session.
+function Invoke-Certutil([string]$Arguments) {
+    # certutil's exit code; $null when it did not finish in 20 s (killed), -1 when it could not start.
     try {
-        $psi = New-Object Diagnostics.ProcessStartInfo "certutil.exe", "-user -f -addstore Root `"$ca`""
+        $psi = New-Object Diagnostics.ProcessStartInfo "certutil.exe", $Arguments
         $psi.UseShellExecute = $false
         $psi.CreateNoWindow = $true
         $psi.RedirectStandardOutput = $true
         $psi.RedirectStandardError = $true
-        $p = [Diagnostics.Process]::Start($psi)
-        if (-not $p.WaitForExit(20000)) {
-            $p.Kill()
-            Say "varda's task CA: certutil did not finish in 20s (a confirmation dialog?); schannel clients will not trust the injector"
-        } elseif ($p.ExitCode -eq 0) {
-            Say "varda's task CA trusted in this user's Root store (MITM secrets)"
-        } else {
-            Say "varda's task CA: certutil failed ($($p.ExitCode)); schannel clients will not trust the injector"
-        }
+        $proc = [Diagnostics.Process]::Start($psi)
+        if (-not $proc.WaitForExit(20000)) { $proc.Kill(); return $null }
+        return $proc.ExitCode
     } catch {
-        Say "varda's task CA: could not run certutil ($($_.Exception.Message))"
+        Say "certutil could not run ($($_.Exception.Message))"
+        return -1
+    }
+}
+$ca = $env:NODE_EXTRA_CA_CERTS
+$current = $null
+if ($ca -and $ca.EndsWith("varda-task-ca.pem") -and (Test-Path -LiteralPath $ca)) {
+    try { $current = (New-Object Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList $ca).Thumbprint }
+    catch { Say "varda's task CA: cannot read $ca ($($_.Exception.Message))" }
+}
+$stale = @()
+try {
+    $store = New-Object Security.Cryptography.X509Certificates.X509Store "Root", "CurrentUser"
+    $store.Open("ReadOnly")
+    $stale = @($store.Certificates | Where-Object { $_.Subject -match 'O="?varda \(per-task, ephemeral\)' -and $_.Thumbprint -ne $current } |
+        ForEach-Object { $_.Thumbprint })
+    $store.Close()
+} catch {
+    Say "cannot read this user's Root store ($($_.Exception.Message))"
+}
+$removed = 0
+foreach ($thumb in $stale) {
+    $code = Invoke-Certutil "-user -delstore Root $thumb"
+    if ($code -eq 0) { $removed++ }
+    else { Say "an earlier task's varda CA ($thumb) stays in the Root store (certutil: $(if ($null -eq $code) { 'no answer' } else { $code }))" }
+}
+if ($removed -gt 0) { Say "removed $removed earlier task CA(s) from this user's Root store" }
+if ($current) {
+    $code = Invoke-Certutil "-user -f -addstore Root `"$ca`""
+    if ($code -eq -1) {
+        Say "varda's task CA: not added; schannel clients will not trust the injector"
+    } elseif ($null -eq $code) {
+        Say "varda's task CA: certutil did not finish in 20s (a confirmation dialog?); schannel clients will not trust the injector"
+    } elseif ($code -eq 0) {
+        Say "varda's task CA trusted in this user's Root store (MITM secrets)"
+    } else {
+        Say "varda's task CA: certutil failed ($code); schannel clients will not trust the injector"
     }
 }
 
