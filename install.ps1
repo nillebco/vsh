@@ -6,7 +6,7 @@
 #   1. the pinned toolchain (windows\toolchain.toml): claude, codex, MinGit, uv and Python for the
 #      boxes; gcloud, git and gh for the host when you have none; pass-cli (optional);
 #   2. varda and gcp-broker (uv tools);
-#   3. a copy of bin\, box\, varda\, windows\, projects\, profile.env and fnox.toml in %LOCALAPPDATA%\<NAME>
+#   3. a copy of bin\, box\, varda\, windows\, projects\, profile.env, fnox.toml and secrets.toml in %LOCALAPPDATA%\<NAME>
 #      (what runs on the host never runs from a checkout a box can write) and the <NAME> command
 #      (plus the profile's ALIASES) in %LOCALAPPDATA%\<NAME>\cmd, put on your PATH;
 #   4. the fork's tenants\*.yaml, the varda block in %USERPROFILE%\.varda\config.toml;
@@ -101,7 +101,7 @@ Write-Host "$Name -> $Share"
 $New = "$Share.new"
 if (Test-Path $New) { Remove-Item -Recurse -Force $New }
 New-Item -ItemType Directory -Force $New | Out-Null
-foreach ($item in "bin", "box", "varda", "windows", "projects", "profile.env", "fnox.toml") {
+foreach ($item in "bin", "box", "varda", "windows", "projects", "profile.env", "fnox.toml", "secrets.toml") {
     if (Test-Path "$Repo\$item") { Copy-Item -Recurse -Force "$Repo\$item" $New }
 }
 Get-ChildItem -Recurse -Directory -Filter __pycache__ $New | Remove-Item -Recurse -Force

@@ -478,8 +478,10 @@ def project_config(repo: Path) -> dict:
 MODES = ("dev", "infra", "office")
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # What a project's [secrets.NAME] may say: varda's own keys (the value never: only a fnox entry
-# name), plus `modes`, the boxes that get it (vsh's, not passed to varda).
-SECRET_KEYS = {"fnox", "hosts", "header", "mode", "paths", "placeholder_prefix", "modes"}
+# name), plus vsh's own, not passed to varda: `modes`, the boxes that get it, and `npm`, the box's
+# npm sends it as the registry token for its hosts (mitm only).
+VSH_SECRET_KEYS = {"modes", "npm"}
+SECRET_KEYS = {"fnox", "hosts", "header", "mode", "paths", "placeholder_prefix"} | VSH_SECRET_KEYS
 
 
 TCHAR = re.compile(r"[A-Za-z0-9!#$%&'*+.^_`|~-]+")
@@ -552,8 +554,36 @@ def project_secrets(conf: dict, origin: str) -> dict[str, dict]:
         modes = entry.get("modes", ["dev"])
         if not isinstance(modes, list) or not all(isinstance(m, str) for m in modes) or not set(modes) <= set(MODES):
             die(f"{where}: `modes` lists boxes among {', '.join(MODES)}")
+        if "npm" in entry:
+            # start.sh writes `//<host>/:_authToken=${NAME}` into the box's npmrc: npm sends the
+            # placeholder as `Authorization: Bearer`, and the injector swaps it for these hosts.
+            if not isinstance(entry["npm"], bool):
+                die(f"{where}: `npm` is true or false")
+            if entry["npm"] and mode != "mitm":
+                die(f"{where}: `npm = true` needs mode = \"mitm\" (npm keeps the registry URL)")
+            if entry["npm"] and any(":" in host or not re.search(r"[A-Za-z]", host) for host in hosts):
+                die(f"{where}: `npm = true` takes registry host names without a port")
         out[name] = dict(entry, modes=sorted(set(modes)))
     return out
+
+
+def profile_secrets() -> dict[str, dict]:
+    """The fork's secrets.toml: [secrets.NAME] (as in projects/*.toml) every session of their
+    `modes` selects, whatever the repo (e.g. a package registry token)."""
+    path = SHARE / "secrets.toml"
+    return project_secrets(tomllib.loads(path.read_text(encoding="utf-8")), path.name) if path.exists() else {}
+
+
+def same_definitions(a: dict[str, dict], b: dict[str, dict], where: str) -> None:
+    for name in set(a) & set(b):
+        if a[name] != b[name]:
+            die(f"secret {name} is declared differently in secrets.toml and {where}: give one of them another name")
+
+
+def secret_spec(name: str, entry: dict) -> str:
+    """How the box learns about one secret (VSH_SECRETS): `NAME:mode`, plus `:npm=h1,h2`."""
+    spec = f"{name}:{entry.get('mode', 'reverse')}"
+    return spec + ":npm=" + ",".join(entry["hosts"]) if entry.get("npm") else spec
 
 
 def secrets_catalog() -> dict[str, dict[str, dict]]:
@@ -561,14 +591,17 @@ def secrets_catalog() -> dict[str, dict[str, dict]]:
     config: varda takes a secret catalog from nowhere else). One name, one definition."""
     catalog: dict[str, dict[str, dict]] = {}
     seen: dict[str, tuple[dict, str]] = {}
-    for path in sorted((SHARE / "projects").glob("*.toml")):
-        for name, entry in project_secrets(tomllib.loads(path.read_text(encoding="utf-8")), path.name).items():
+    sources = [("secrets.toml", profile_secrets())] + [
+        (path.name, project_secrets(tomllib.loads(path.read_text(encoding="utf-8")), path.name))
+        for path in sorted((SHARE / "projects").glob("*.toml"))]
+    for origin, declared in sources:
+        for name, entry in declared.items():
             if name in seen and seen[name][0] != entry:
-                die(f"secret {name} is declared differently in {seen[name][1]} and {path.name}: "
+                die(f"secret {name} is declared differently in {seen[name][1]} and {origin}: "
                     f"give one of them another name")
-            seen[name] = (entry, path.name)
+            seen[name] = (entry, origin)
             for mode in entry["modes"]:
-                catalog.setdefault(mode, {})[name] = {k: v for k, v in entry.items() if k != "modes"}
+                catalog.setdefault(mode, {})[name] = {k: v for k, v in entry.items() if k not in VSH_SECRET_KEYS}
     return catalog
 
 
@@ -595,7 +628,7 @@ def secrets_block() -> str:
     if not manifest.exists():
         die(f"projects declare [secrets] but the fork ships no fnox.toml ({manifest}): add one next to profile.env")
     out = ["", "# ---------------------------------------------------------------- project secrets",
-           "# From projects/*.toml [secrets]: varda's credential injector adds each value on the host;",
+           "# From secrets.toml and projects/*.toml [secrets]: varda's credential injector adds each value on the host;",
            "# the box gets <NAME>_BASE_URL (reverse) or a placeholder (mitm), never the value.", ""]
     for mode in MODES:
         if mode not in catalog:
@@ -854,6 +887,9 @@ def session(mode: str, tenant: str | None, task: str | None, description: str | 
     hosts = [h for h in conf.get({"dev": "egress", "infra": "infra_egress", "office": "office_egress"}[mode], [])]
     hosts += [h for h in os.environ.get("VSH_EGRESS", "").split(",") if h]
     declared = project_secrets(conf, f"projects/{repo.name}.toml")
+    profile_wide = profile_secrets()
+    same_definitions(profile_wide, declared, f"projects/{repo.name}.toml")
+    declared = profile_wide | declared
     chosen = [name for name, entry in declared.items() if mode in entry["modes"]]
     if declared:  # varda checks a selection against its catalog: the managed block must list them
         text = build_config()
@@ -861,7 +897,7 @@ def session(mode: str, tenant: str | None, task: str | None, description: str | 
             render(text)
     if chosen:
         pass_session()
-        os.environ["VSH_SECRETS"] = " ".join(f"{n}:{declared[n].get('mode', 'reverse')}" for n in chosen)
+        os.environ["VSH_SECRETS"] = " ".join(secret_spec(n, declared[n]) for n in chosen)
         say(f"secrets for this session (injected by varda on the host): {', '.join(chosen)}")
     else:
         os.environ.pop("VSH_SECRETS", None)

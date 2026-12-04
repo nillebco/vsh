@@ -63,18 +63,48 @@ for d in $extra; do
 done
 [ -s "$skills/.vsh-mounted" ] && echo "vsh: skills from the mounted folders: $(tr '\n' ' ' < "$skills/.vsh-mounted")" >&2
 [ "$mode" = office ] && printf '\nIn this office box git_push may also publish main (fast-forward only): the repo is\nmeant to be published directly, after the human confirms. git_fetch and rebase first.\n' >> "$CLAUDE_CONFIG_DIR/CLAUDE.md"
-# The project's secrets (VSH_SECRETS="NAME:reverse NAME:mitm"): varda's injector adds the values on
-# the host; the box only gets where to send requests, or a placeholder.
+printf '\nNo password manager here: fnox and pass-cli have no session in this box. A command that\nwants fnox exec runs on the host (ask the human); an API key the box needs is declared as a\nproject secret on the host (below, when the project has some).\n' >> "$CLAUDE_CONFIG_DIR/CLAUDE.md"
+# The npm registry tokens of this session (`npm = true` secrets): written into the user's npmrc as
+# a reference to the placeholder, never a value. The block is rewritten every session: a stale
+# `${NAME}` line would make every npm command fail once NAME is no longer set.
+npmrc="${NPM_CONFIG_USERCONFIG:-${HOME:-/root}/.npmrc}"
+npm_begin="# >>> vsh: npm registry tokens (rewritten every session) >>>"
+npm_end="# <<< vsh <<<"
+# Only a complete block: a begin marker without its end would make sed delete to the end of file.
+if [ -f "$npmrc" ] && grep -qxF "$npm_begin" "$npmrc" && grep -qxF "$npm_end" "$npmrc"; then
+  sed -i "\|^$npm_begin\$|,\|^$npm_end\$|d" "$npmrc"
+fi
+# The project's secrets (VSH_SECRETS="NAME:reverse NAME:mitm NAME:mitm:npm=host1,host2"): varda's
+# injector adds the values on the host; the box only gets where to send requests, or a placeholder.
 if [ -n "${VSH_SECRETS:-}" ]; then
   printf '\nProject secrets: their values never enter this box; varda adds them on the host, per request,\nfor their declared hosts only. Never ask for, print or hard-code a value.\n' >> "$CLAUDE_CONFIG_DIR/CLAUDE.md"
+  npm_lines=""
   for s in $VSH_SECRETS; do
     name="${s%%:*}"
-    case "${s#*:}" in
+    rest="${s#*:}"
+    kind="${rest%%:*}"
+    case "$kind" in
       mitm) line="\$$name holds a placeholder: use it as the token with the usual client (HTTPS_PROXY does the rest)." ;;
       *)    line="send plain HTTP requests to \$${name}_BASE_URL (it stands for the API's base URL; no key needed)." ;;
     esac
+    case "$rest" in
+      mitm:npm=*)
+        hosts="${rest#mitm:npm=}"
+        for host in $(printf %s "$hosts" | tr ',' ' '); do
+          npm_lines="$npm_lines//$host/:_authToken=\${$name}
+"
+        done
+        line="$line npm already sends it to $(printf %s "$hosts" | sed 's/,/, /g') (user npmrc)." ;;
+    esac
     printf '%s\n' "- $name: $line" >> "$CLAUDE_CONFIG_DIR/CLAUDE.md"
   done
+  if [ -n "$npm_lines" ]; then
+    mkdir -p "$(dirname "$npmrc")"
+    # A user npmrc without a final newline would glue the begin marker to its last line.
+    if [ -s "$npmrc" ] && [ -n "$(tail -c 1 "$npmrc")" ]; then echo >> "$npmrc"; fi
+    printf '%s\n%s%s\n' "$npm_begin" "$npm_lines" "$npm_end" >> "$npmrc"
+    echo "vsh: npm registry tokens (placeholders) in $npmrc" >&2
+  fi
   echo "vsh: project secrets (injected by varda): $VSH_SECRETS" >&2
 fi
 unset VSH_SECRETS
