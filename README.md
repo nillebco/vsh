@@ -117,6 +117,13 @@ Keep `upstream` pointing here and `git pull upstream main` to take fixes.
 - Agent homes (`~/.local/state/<NAME>/claude-home`, `codex-home`) persist and are shared by
   both boxes, so a task keeps its conversation when it moves. The dev box can therefore leave
   settings there that the infra box's agent reads, just as both share the repo itself.
+- The codex login (`~/.codex/auth.json` on the host: a ChatGPT access and refresh token) is not
+  kept in that shared home. Each session stages it in a per-session `CODEX_HOME` in the box's RAM
+  (`/dev/shm`) whose other entries link to `codex-home`, so conversations and history persist
+  while the token goes away with the box. A token codex refreshes in the box is not copied back:
+  the next session stages the host's copy again (if the provider has rotated the refresh token,
+  run `codex login` on the host). On Windows the box stages it in `codex-home` for the session
+  and `vsh` deletes it when the session ends.
 
 ## License
 

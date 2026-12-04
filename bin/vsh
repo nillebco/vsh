@@ -666,6 +666,9 @@ def session(mode: str, tenant: str | None, task: str | None, description: str | 
         os.unlink(token_file)
         if env_file:
             os.unlink(env_file)
+        # The codex login must not outlive the session in the shared agent home: the box never
+        # writes it there on macOS (start.sh), the Windows box stages it there for the session.
+        (AGENT_HOMES / "codex-home" / "auth.json").unlink(missing_ok=True)
 
 
 # ---------------------------------------------------------------- image / doctor
