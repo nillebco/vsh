@@ -1,0 +1,10 @@
+# fnox.toml in a fork (next to profile.env; installed with it, never read from a repo the box
+# can write): where the host's fnox finds the values of projects/*.toml [secrets]. References only.
+default_provider = "protonpass"
+
+[providers.protonpass]
+type = "proton-pass"
+vault = "Example"
+
+[secrets]
+EXAMPLE_API_KEY = { value = "Example API key/password", provider = "protonpass" }   # <item title>/<field>
