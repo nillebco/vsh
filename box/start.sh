@@ -63,7 +63,40 @@ for d in $extra; do
 done
 [ -s "$skills/.vsh-mounted" ] && echo "vsh: skills from the mounted folders: $(tr '\n' ' ' < "$skills/.vsh-mounted")" >&2
 [ "$mode" = office ] && printf '\nIn this office box git_push may also publish main (fast-forward only): the repo is\nmeant to be published directly, after the human confirms. git_fetch and rebase first.\n' >> "$CLAUDE_CONFIG_DIR/CLAUDE.md"
+# The project's secrets (VSH_SECRETS="NAME:reverse NAME:mitm"): varda's injector adds the values on
+# the host; the box only gets where to send requests, or a placeholder.
+if [ -n "${VSH_SECRETS:-}" ]; then
+  printf '\nProject secrets: their values never enter this box; varda adds them on the host, per request,\nfor their declared hosts only. Never ask for, print or hard-code a value.\n' >> "$CLAUDE_CONFIG_DIR/CLAUDE.md"
+  for s in $VSH_SECRETS; do
+    name="${s%%:*}"
+    case "${s#*:}" in
+      mitm) line="\$$name holds a placeholder: use it as the token with the usual client (HTTPS_PROXY does the rest)." ;;
+      *)    line="send plain HTTP requests to \$${name}_BASE_URL (it stands for the API's base URL; no key needed)." ;;
+    esac
+    printf '%s\n' "- $name: $line" >> "$CLAUDE_CONFIG_DIR/CLAUDE.md"
+  done
+  echo "vsh: project secrets (injected by varda): $VSH_SECRETS" >&2
+fi
+unset VSH_SECRETS
 cp "$CLAUDE_CONFIG_DIR/CLAUDE.md" "$CODEX_HOME/AGENTS.md"
+
+# MITM secrets: varda stages a per-task CA and points the OpenSSL variables at a bundle and
+# NODE_EXTRA_CA_CERTS at the CA. Clients that read only the system store (dotnet/NuGet, some
+# Go and Rust builds) need it there too. The box is fresh per session; a CA left by an earlier
+# one (its key died with that task) is removed.
+sys_ca=/usr/local/share/ca-certificates/varda-task-ca.crt
+ca="${NODE_EXTRA_CA_CERTS:-}"
+case "$ca" in */varda-task-ca.pem) ;; *) ca="" ;; esac
+if [ -n "$ca" ] && [ -f "$ca" ]; then
+  if [ -d "${sys_ca%/*}" ] && command -v update-ca-certificates >/dev/null 2>&1 \
+     && cp "$ca" "$sys_ca" 2>/dev/null && update-ca-certificates >/dev/null 2>&1; then
+    echo "vsh: varda's task CA installed in the system store (MITM secrets)" >&2
+  else
+    echo "vsh: could not install varda's task CA in the system store: clients that ignore SSL_CERT_FILE will not trust the injector" >&2
+  fi
+elif [ -f "$sys_ca" ]; then
+  rm -f "$sys_ca" 2>/dev/null && update-ca-certificates --fresh >/dev/null 2>&1
+fi
 
 claude mcp remove --scope user gcp >/dev/null 2>&1 || true   # the home persists: drop the last session's
 sed -i '/^\[mcp_servers\.gcp\]$/,/^bearer_token_env_var/d' "$cfg"
@@ -83,7 +116,7 @@ else
   echo "vsh: $mode box without a broker (no git push, no cloud): start sessions with the vsh command" >&2
 fi
 
-# The project's env (secrets included), resolved on the host for this session only.
+# The project's [env], resolved on the host for this session only (secrets belong in [secrets]).
 if [ -n "${VSH_ENV_B64:-}" ]; then
   eval "$(printf %s "$VSH_ENV_B64" | base64 -d)"
   echo "vsh: project env: $(printf %s "$VSH_ENV_B64" | base64 -d | sed -n 's/^export \([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' | tr '\n' ' ')" >&2

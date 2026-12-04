@@ -88,7 +88,11 @@ env = "VSH_AGENT"
 [[agents.@NAME@.credentials]]
 from_env = "VSH_CONTINUE"
 env = "VSH_CONTINUE"
-# The project's env (projects/<repo>.toml, secrets resolved on the host), as base64 JSON.
+# The project's [secrets] names and modes (never a value: varda injects the values on the host).
+[[agents.@NAME@.credentials]]
+from_env = "VSH_SECRETS"
+env = "VSH_SECRETS"
+# The project's [env] (projects/<repo>.toml, non-secret values), as base64 JSON.
 [[agents.@NAME@.credentials]]
 from_env = "VSH_ENV_B64"
 env = "VSH_ENV_B64"

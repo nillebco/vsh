@@ -261,7 +261,8 @@ def windows_values() -> dict[str, str]:
     }
 
 
-def render() -> Path:
+def build_config() -> str:
+    """The varda block: the template, the fork's extras, the project secrets; checked to parse."""
     # Windows: its own template and extras (a fork's extra.toml holds sh credential commands).
     suffix = ".windows.toml" if WINDOWS else ".toml"
     text = (SHARE / "varda" / f"template{suffix}").read_text(encoding="utf-8")
@@ -290,10 +291,25 @@ def render() -> Path:
     leftover = re.findall(r"@[A-Z_]+@", text)
     if leftover:
         die(f"template has unknown placeholders: {', '.join(sorted(set(leftover)))}")
+    text += secrets_block()
     try:
         tomllib.loads(text)  # never write a block varda can't parse
     except tomllib.TOMLDecodeError as err:
         die(f"the rendered varda config does not parse: {err}")
+    return text
+
+
+def rendered_current(text: str) -> bool:
+    """Whether the central varda config already holds exactly this block."""
+    try:
+        current = VARDA_CONFIG.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return f"{BLOCK_BEGIN}\n{text.rstrip()}\n{BLOCK_END}\n" in current
+
+
+def render(text: str | None = None) -> Path:
+    text = build_config() if text is None else text
     CONF.mkdir(parents=True, exist_ok=True, mode=0o700)
     target = CONF / "varda.toml"  # the rendered copy, for reading; varda reads the block below
     target.write_text(text, encoding="utf-8")
@@ -459,11 +475,168 @@ def project_config(repo: Path) -> dict:
     return tomllib.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
+MODES = ("dev", "infra", "office")
+ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# What a project's [secrets.NAME] may say: varda's own keys (the value never: only a fnox entry
+# name), plus `modes`, the boxes that get it (vsh's, not passed to varda).
+SECRET_KEYS = {"fnox", "hosts", "header", "mode", "paths", "placeholder_prefix", "modes"}
+
+
+TCHAR = re.compile(r"[A-Za-z0-9!#$%&'*+.^_`|~-]+")
+# What Rust's trim() removes in ASCII (Python's strip() also drops U+001C-U+001F, which varda keeps).
+ASCII_WS = " \t\n\x0b\x0c\r"
+PATH_CHARS = re.compile(r"[A-Za-z0-9/._~!$&'()*+,;=:@-]*")
+
+
+def secret_host_error(host: str) -> str | None:
+    """varda's canonical_secret_host: an exact host or IPv4, optional :port; why not, else None."""
+    if not host:
+        return "empty host"
+    if "://" in host or any(c in host for c in "/*?@") or any(c.isspace() for c in host):
+        return "expected an exact host (no scheme, path, wildcard, whitespace or userinfo)"
+    name, port = host, None
+    if ":" in host:
+        name, port = host.rsplit(":", 1)
+        if not port.isascii() or not port.isdigit() or not 1 <= int(port) <= 65535:
+            return f"port {port!r} is not 1-65535"
+    name = name[:-1] if name.endswith(".") else name
+    if not name or name.endswith(".") or not re.fullmatch(r"[A-Za-z0-9.-]+", name):
+        return f"{name!r} is not a plain hostname or IPv4 address"
+    return None
+
+
+def project_secrets(conf: dict, origin: str) -> dict[str, dict]:
+    """The project's [secrets.NAME] tables, checked as varda checks them at config load (one bad
+    entry in the managed block would stop every varda session), plus vsh's `modes`."""
+    out = {}
+    for name, entry in (conf.get("secrets") or {}).items():
+        where = f"{origin}: [secrets.{name}]"
+        if not ENV_NAME.fullmatch(name):  # the box gets <NAME>_BASE_URL / <NAME>
+            die(f"{where}: the name must be an environment variable name")
+        if not isinstance(entry, dict):
+            die(f"{where} must be a table")
+        unknown = set(entry) - SECRET_KEYS
+        if unknown:
+            die(f"{where}: unknown key(s) {', '.join(sorted(unknown))} (allowed: {', '.join(sorted(SECRET_KEYS))})")
+        fnox = entry.get("fnox")
+        if not isinstance(fnox, str) or not fnox.strip() or fnox.startswith("-") or "\0" in fnox:
+            die(f"{where}: `fnox` names the entry in the fork's fnox.toml (never a value)")
+        hosts = entry.get("hosts")
+        if not isinstance(hosts, list) or not hosts or not all(isinstance(h, str) for h in hosts):
+            die(f"{where}: `hosts` lists the exact hosts the value may be sent to")
+        for host in hosts:
+            error = secret_host_error(host)
+            if error:
+                die(f"{where}: host {host!r}: {error}")
+        mode = entry.get("mode", "reverse")
+        if mode not in ("reverse", "mitm"):
+            die(f"{where}: `mode` is reverse or mitm")
+        if "header" in entry:
+            header = entry["header"]
+            if not isinstance(header, str) or "\r" in header or "\n" in header \
+                    or not TCHAR.fullmatch(header.split(":", 1)[0].strip(ASCII_WS)):
+                die(f"{where}: `header` is `Header-Name` or `Header-Name: prefix`")
+        if "paths" in entry:
+            paths = entry["paths"]
+            if not isinstance(paths, list) or not all(
+                    isinstance(path, str) and path.startswith("/") and "//" not in path
+                    and not set(path.split("/")) & {".", ".."} and PATH_CHARS.fullmatch(path)
+                    for path in paths):
+                die(f"{where}: `paths` lists URL path prefixes like \"/v1/\" (no //, . or ..)")
+        if "placeholder_prefix" in entry:
+            prefix = entry["placeholder_prefix"]
+            if mode != "mitm":
+                die(f"{where}: `placeholder_prefix` only applies to mode = \"mitm\"")
+            if not isinstance(prefix, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", prefix):
+                die(f"{where}: `placeholder_prefix` is 1-64 of A-Z a-z 0-9 _ -")
+        modes = entry.get("modes", ["dev"])
+        if not isinstance(modes, list) or not all(isinstance(m, str) for m in modes) or not set(modes) <= set(MODES):
+            die(f"{where}: `modes` lists boxes among {', '.join(MODES)}")
+        out[name] = dict(entry, modes=sorted(set(modes)))
+    return out
+
+
+def secrets_catalog() -> dict[str, dict[str, dict]]:
+    """Every project's secrets, per box: rendered into the managed varda block (trusted central
+    config: varda takes a secret catalog from nowhere else). One name, one definition."""
+    catalog: dict[str, dict[str, dict]] = {}
+    seen: dict[str, tuple[dict, str]] = {}
+    for path in sorted((SHARE / "projects").glob("*.toml")):
+        for name, entry in project_secrets(tomllib.loads(path.read_text(encoding="utf-8")), path.name).items():
+            if name in seen and seen[name][0] != entry:
+                die(f"secret {name} is declared differently in {seen[name][1]} and {path.name}: "
+                    f"give one of them another name")
+            seen[name] = (entry, path.name)
+            for mode in entry["modes"]:
+                catalog.setdefault(mode, {})[name] = {k: v for k, v in entry.items() if k != "modes"}
+    return catalog
+
+
+def toml_value(value) -> str:
+    """A string or a list of strings as TOML; anything else is refused (project_secrets lets
+    nothing else through). Control characters, DEL included, are escaped."""
+    if isinstance(value, list):
+        return "[" + ", ".join(toml_value(v) for v in value) + "]"
+    if not isinstance(value, str):
+        die(f"cannot render {type(value).__name__} {value!r} into the varda block")
+    escaped = "".join(
+        "\\\\" if c == "\\" else '\\"' if c == '"' else f"\\u{ord(c):04x}" if ord(c) < 0x20 or ord(c) == 0x7F else c
+        for c in value)
+    return f'"{escaped}"'
+
+
+def secrets_block() -> str:
+    """[sandboxes.<NAME>-<mode>.secrets.*] and the fnox scope: the fork's fnox.toml (the installed
+    copy, never a manifest the box could write), and with PASS_SCOPE the scoped pass-cli session."""
+    catalog = secrets_catalog()
+    if not catalog:
+        return ""
+    manifest = SHARE / "fnox.toml"
+    if not manifest.exists():
+        die(f"projects declare [secrets] but the fork ships no fnox.toml ({manifest}): add one next to profile.env")
+    out = ["", "# ---------------------------------------------------------------- project secrets",
+           "# From projects/*.toml [secrets]: varda's credential injector adds each value on the host;",
+           "# the box gets <NAME>_BASE_URL (reverse) or a placeholder (mitm), never the value.", ""]
+    for mode in MODES:
+        if mode not in catalog:
+            continue
+        out += [f"[sandboxes.{NAME}-{mode}.secrets_scope]", f"fnox_config = {toml_value(str(manifest))}"]
+        if P.get("PASS_SCOPE"):
+            out += [f"[sandboxes.{NAME}-{mode}.secrets_scope.env]",
+                    'PROTON_PASS_SESSION_DIR = "${env:VSH_PASS_SESSION_DIR}"']
+        out.append("")
+        for name, entry in sorted(catalog[mode].items()):
+            out.append(f"[sandboxes.{NAME}-{mode}.secrets.{name}]")
+            out += [f"{key} = {toml_value(entry[key])}" for key in sorted(entry)]
+            out.append("")
+    return "\n".join(out)
+
+
+def pass_session() -> None:
+    """PASS_SCOPE: a pass-cli session logged in with that scope's vault-scoped token, for the
+    fnox runs of this session's secrets (varda reads its dir from VSH_PASS_SESSION_DIR)."""
+    scope = P.get("PASS_SCOPE")
+    if not scope:
+        return
+    login = shutil.which("pass-cli-pat-login")
+    if not login:
+        die(f"PASS_SCOPE={scope} needs pass-cli-pat-login on the PATH")
+    try:
+        out = subprocess.run([login, scope], capture_output=True, text=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        die(f"pass-cli-pat-login {scope} did not finish in 120s")
+    if out.returncode != 0 or not out.stdout.strip():
+        die(f"pass-cli-pat-login {scope} failed: {out.stderr.strip()[:200] or 'no session dir'}")
+    os.environ["VSH_PASS_SESSION_DIR"] = out.stdout.strip().splitlines()[-1]
+
+
 def resolve_secret(name: str, value: str) -> str | None:
     """`pass://<vault>/<item title>/<field>` is read from Proton Pass on the host; anything else is literal.
     None (with a warning) when it cannot be read: one missing secret must not block every session."""
     if not value.startswith("pass://"):
         return value
+    say(f"[env] {name} is a secret shipped into the box: move it to [secrets.{name}] "
+        f"(varda injects it on the host; the box never sees the value)")
     try:
         vault, title, field = value[len("pass://"):].split("/", 2)
     except ValueError:
@@ -503,25 +676,81 @@ def session_env(conf: dict, mode: str, sessions: Path) -> str | None:
     return path
 
 
-def add_task_egress(task_path: Path, hosts: list[str]) -> None:
-    """Merge hosts into the task's `egress:` list (varda keeps it for every launch and resume)."""
+def edit_task_list(task_path: Path, key: str, add: list[str], remove: list[str] = ()) -> tuple[list[str], list[str]]:
+    """Merge `add` into (and drop `remove` from) a top-level list of one task file's frontmatter
+    (`egress:`, `secrets:`). Returns (added, removed). Refuses a shape it cannot edit safely."""
     text = task_path.read_text(encoding="utf-8")
+    if not text.startswith("---") or text.count("---") < 2:
+        die(f"{task_path}: no frontmatter, cannot set the task's {key}")
     _, front, body = text.split("---", 2)
     lines = front.strip("\n").splitlines()
-    if "egress:" in lines:
-        at = lines.index("egress:") + 1
-        end = at
+    if any(line.startswith(f"{key}:") and line.rstrip() != f"{key}:" for line in lines):
+        die(f"{task_path}: `{key}:` is not a block list (`{key}:` then `- item` lines): edit it by hand")
+    if f"{key}:" in lines:
+        at = lines.index(f"{key}:")
+        end = at + 1
         while end < len(lines) and lines[end].startswith("- "):
             end += 1
-        current = [line[2:].strip() for line in lines[at:end]]
-        missing = [h for h in hosts if h not in current]
-        lines[end:end] = [f"- {h}" for h in missing]
+        if end < len(lines) and lines[end].lstrip().startswith("- "):
+            die(f"{task_path}: `{key}:` is indented differently: edit it by hand")
+        current = [line[2:].strip() for line in lines[at + 1:end]]
+        del lines[at:end]
     else:
-        missing = hosts
-        lines += ["egress:"] + [f"- {h}" for h in hosts]
-    if missing:
+        at, current = len(lines), []
+    added = [v for v in add if v not in current]
+    removed = [v for v in current if v in remove and v not in add]
+    new = [v for v in current if v not in removed] + added
+    if new:
+        lines[at:at] = [f"{key}:"] + [f"- {v}" for v in new]
+    if added or removed:
         task_path.write_text("---\n" + "\n".join(lines) + "\n---" + body, encoding="utf-8")
-        say(f"task egress += {', '.join(missing)}")
+    return added, removed
+
+
+def task_definition(task_path: Path) -> Path | None:
+    """The repo-local DEFINITION of a task (<project>/.varda/tasks/<id>-*.md or <id>.md), when there
+    is one. varda re-reads its bounds (egress, secrets) at every dispatch, so an edit to the
+    operations copy alone would be reverted by the next resume."""
+    front = task_path.read_text(encoding="utf-8").split("---", 2)[1]
+    fields = dict(re.findall(r"^(\w+):[ \t]*(.*)$", front, re.M))
+    project = fields.get("mother_project") or fields.get("project")
+    task_id = fields.get("id", "").strip()
+    if not project or not task_id.isdigit():
+        return None
+    store = Path(project.strip().strip("'\"")) / ".varda" / "tasks"
+    if not store.is_dir():
+        return None
+    try:
+        if task_path.resolve().is_relative_to(store.resolve()):
+            return None  # task_path is the definition itself
+    except OSError:
+        pass
+    found = []
+    for path in sorted(store.glob("*.md")):
+        if path.name == f"{task_id}.md" or path.name.startswith(f"{task_id}-"):
+            head = path.read_text(encoding="utf-8").split("---", 2)
+            if len(head) == 3 and re.search(rf"^id:[ \t]*{task_id}[ \t]*$", head[1], re.M):
+                found.append(path)
+    if len(found) > 1:
+        die(f"task {task_id}: several definitions in {store} ({', '.join(p.name for p in found)}): varda refuses it too")
+    return found[0] if found else None
+
+
+def edit_task_bounds(task_path: Path, key: str, add: list[str], remove: list[str] = ()) -> tuple[list[str], list[str]]:
+    """edit_task_list on the task's repo DEFINITION (when there is one: it wins at dispatch) and on
+    its operations copy, so a resume keeps the edit. Returns what changed in the effective list."""
+    definition = task_definition(task_path)
+    changed = edit_task_list(definition, key, add, remove) if definition else None
+    state = edit_task_list(task_path, key, add, remove)
+    if definition and changed != ([], []):
+        say(f"task {key} also written to its definition {definition}")
+    return changed if definition else state
+
+
+def add_task_egress(task_path: Path, hosts: list[str]) -> None:
+    added, _ = edit_task_bounds(task_path, "egress", hosts)
+    if added:
+        say(f"task egress += {', '.join(added)}")
 
 
 def task_file(task_id: str) -> tuple[Path, dict[str, str]]:
@@ -615,6 +844,18 @@ def session(mode: str, tenant: str | None, task: str | None, description: str | 
     conf = project_config(repo)
     hosts = [h for h in conf.get({"dev": "egress", "infra": "infra_egress", "office": "office_egress"}[mode], [])]
     hosts += [h for h in os.environ.get("VSH_EGRESS", "").split(",") if h]
+    declared = project_secrets(conf, f"projects/{repo.name}.toml")
+    chosen = [name for name, entry in declared.items() if mode in entry["modes"]]
+    if declared:  # varda checks a selection against its catalog: the managed block must list them
+        text = build_config()
+        if not rendered_current(text):
+            render(text)
+    if chosen:
+        pass_session()
+        os.environ["VSH_SECRETS"] = " ".join(f"{n}:{declared[n].get('mode', 'reverse')}" for n in chosen)
+        say(f"secrets for this session (injected by varda on the host): {', '.join(chosen)}")
+    else:
+        os.environ.pop("VSH_SECRETS", None)
     env_file = session_env(conf, mode, sessions)
     if env_file:
         os.environ["VSH_ENV_FILE"] = env_file
@@ -651,11 +892,17 @@ def session(mode: str, tenant: str | None, task: str | None, description: str | 
                 say(f"task {task_id} moves from {current or '(route default)'} to {sandbox} (same repo, same conversation)")
             if hosts:
                 add_task_egress(task_path, hosts)
+            # This box's secrets in, the project's others out: their sandbox does not list them.
+            added, removed = edit_task_bounds(task_path, "secrets", chosen, [n for n in declared if n not in chosen])
+            if added or removed:
+                say(f"task secrets: {' '.join(['+' + n for n in added] + ['-' + n for n in removed])}")
             os.environ["VSH_CONTINUE"] = "1"
             return subprocess.call([exe("varda"), "task", "resume", "--interactive", "--fresh", task_id])
         egress = ",".join(dict.fromkeys(hosts))
         return subprocess.call([exe("varda"), "task", "add", task or f"{NAME} {mode}", *([description] if description else []),
-                                *(["--egress", egress] if egress else []), "--project", str(repo), "--agent", NAME,
+                                *(["--egress", egress] if egress else []),
+                                *[arg for name in chosen for arg in ("--secret", name)],
+                                "--project", str(repo), "--agent", NAME,
                                 "--sandbox", sandbox, "--exec", "--interactive", "--reuse"])
     finally:
         broker.terminate()

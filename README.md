@@ -22,7 +22,8 @@ force without a lease). In infra the agent also asks it for reads (`gcp_query`, 
 
 ## Install
 
-Needs varda, msb (microsandbox), docker, gcloud, git, uv and python3.
+Needs varda, msb (microsandbox), docker, gcloud, git, uv and python3. Projects' `[secrets]` need a
+varda with the credential injector (main after 0.7.1) and fnox on the host.
 
 ```sh
 git clone https://github.com/nillebco/vsh && cd vsh
@@ -103,12 +104,54 @@ default tenant, Windows secrets). A fork can add:
 - `varda/extra.toml`: appended to the rendered fragment (more credentials, env, …);
 - `policies/`: the broker policies of the fork's projects;
 - `projects/<repo name>.toml`: per-repo session settings, matched on the session repo's folder
-  name. `egress` (dev box) and `infra_egress` add hosts, also to tasks resumed with `--id`.
-  `[env]` sets variables in the box; a `pass://<vault>/<item title>/<field>` value is read from
-  Proton Pass (`pass-cli`) on the host when the session starts, so secrets never live in the
-  repo or a `.env`. `env_modes` (default both) says which boxes get them.
+  name ([example](examples/project.toml)). `egress` (dev box) and `infra_egress` add hosts, also
+  to tasks resumed with `--id`. `[secrets.NAME]` gives the box an API key without the key
+  (below). `[env]` sets non-secret variables in the box; `env_modes` (default dev and infra) says
+  which boxes get them. A `pass://<vault>/<item title>/<field>` value in `[env]` is still read
+  from Proton Pass on the host and shipped into the box, with a warning: move it to `[secrets]`.
+- `fnox.toml`: the [fnox](https://github.com/jdx/fnox) manifest the projects' `[secrets]` name
+  ([example](examples/fnox.toml)), installed with the copy; `PASS_SCOPE` in `profile.env` logs
+  fnox's pass-cli in with that scope's vault-scoped token (`pass-cli-pat-login SCOPE`).
 
 Keep `upstream` pointing here and `git pull upstream main` to take fixes.
+
+### Project secrets
+
+The box never holds the value. varda's credential injector (varda's
+[sandboxing docs](https://github.com/nillebco/varda/blob/main/docs/sandboxing.md#task-secrets-credential-injector))
+reads it on the host with fnox, the first time the box calls the API, and adds it to requests
+for the declared hosts only:
+
+```toml
+# projects/fieldpulse-etl.toml
+[secrets.FIELDPULSE]
+fnox = "FIELDPULSE_API_KEY"     # entry in the fork's fnox.toml, never a value
+hosts = ["api.example.com"]     # exact hosts; the box can no longer reach them directly
+header = "x-api-key"            # default: Authorization: Bearer <value>
+mode = "reverse"                # default; or mitm
+modes = ["dev"]                 # boxes that get it (default: dev)
+# paths = ["/v1/"]; placeholder_prefix = "github_pat_" (mitm): as in varda
+```
+
+- **reverse** (default): the box gets `FIELDPULSE_BASE_URL`, a plain-HTTP URL on the injector.
+  Point the client's base URL at it: `$FIELDPULSE_BASE_URL/v1/items` reaches
+  `https://api.example.com/v1/items` with the header added.
+- **mitm**, for clients whose base URL cannot change (gh, git, uv): the box gets
+  `FIELDPULSE=vplaceholder_…`, `HTTPS_PROXY` and a per-task CA. `start.sh` also puts the CA in
+  the system store (`update-ca-certificates`); on Windows `start.ps1` adds it to the user's Root
+  store, for schannel clients. Both remove the CAs of earlier tasks.
+
+`vsh render` (also run by install and, when a project's secrets changed, by the session) writes
+them into the managed varda block as `[sandboxes.<NAME>-<mode>.secrets.NAME]`, with the fork's
+`fnox.toml` as the fnox scope: varda accepts a secret catalog from its central config only. Each
+session selects the project's secrets for its box (`varda task add --secret NAME`); `--id`
+updates the task's list for the box it moves to, in the repo's task definition too
+(`.varda/tasks/`, which varda re-reads at every dispatch). One secret name has one definition
+across `projects/`, and an entry varda would refuse (a bad host, header or path, a
+`placeholder_prefix` without `mode = "mitm"`) fails the render, not every varda session. The agent's instructions list the secrets and how to call them.
+
+Keep `modes` to the dev box unless the infra box must call the API: a secret gives that box a
+path to the API's host through the injector.
 
 ## Caveats
 

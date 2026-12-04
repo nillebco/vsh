@@ -88,9 +88,16 @@ env = "VSH_AGENT"
 command = 'if [ -n "${VSH_CONTINUE:-}" ]; then printf 1; fi'
 env = "VSH_CONTINUE"
 optional = true
-# The project's env (projects/<repo>.toml, secrets read from Proton Pass on the host), as shell
-# exports, base64: start.sh exports them for the agent. Like every credential, varda stages it
-# in the box for that session only (never in the repo or the persisted agent home).
+# The project's [secrets] names and modes, `NAME:reverse NAME:mitm` (never a value: varda's
+# injector adds the values on the host), for the agent's instructions.
+[[agents.@NAME@.credentials]]
+command = 'if [ -n "${VSH_SECRETS:-}" ]; then printf %s "$VSH_SECRETS"; fi'
+env = "VSH_SECRETS"
+optional = true
+# The project's [env] (projects/<repo>.toml, non-secret values; a legacy pass:// value is still
+# read on the host), as shell exports, base64: start.sh exports them for the agent. Like every
+# credential, varda stages it in the box for that session only (never in the repo or the
+# persisted agent home).
 [[agents.@NAME@.credentials]]
 command = 'if [ -f "${VSH_ENV_FILE:-/nonexistent}" ]; then base64 -i "$VSH_ENV_FILE" | tr -d "\\n"; fi'
 env = "VSH_ENV_B64"

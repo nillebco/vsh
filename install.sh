@@ -1,6 +1,6 @@
 #!/bin/sh
 # Install vsh (or a fork: the name comes from profile.env) for this user:
-#   - a copy of bin/, box/, varda/, image/ and profile.env in ~/.local/share/<NAME>
+#   - a copy of bin/, box/, varda/, image/, profile.env (and projects/, fnox.toml) in ~/.local/share/<NAME>
 #     (what runs on the host never runs from a checkout a box can write);
 #   - ~/.local/bin/<NAME> and the profile's ALIASES;
 #   - gcp-broker (uv tool), and the fork's tenants/*.yaml if it has any;
@@ -21,6 +21,7 @@ echo "$NAME -> $share"
 rm -rf "$share.new" && mkdir -p "$share.new"
 cp -R "$here/bin" "$here/box" "$here/varda" "$here/image" "$here/profile.env" "$share.new/"
 [ -d "$here/projects" ] && cp -R "$here/projects" "$share.new/"
+[ -f "$here/fnox.toml" ] && cp "$here/fnox.toml" "$share.new/"   # the manifest of projects' [secrets]
 chmod 755 "$share.new/bin/vsh" "$share.new/box/start.sh"
 rm -rf "$share" && mv "$share.new" "$share"
 

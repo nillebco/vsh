@@ -3,6 +3,16 @@ egress = ["api.example.com"]          # dev box
 infra_egress = []                     # infra box
 env_modes = ["dev"]                   # boxes that get [env] (default: dev and infra)
 
+# Secrets: the box never gets the value. varda's credential injector reads it on the host
+# (fnox, with the fork's fnox.toml) and adds it to the requests for `hosts` only.
+[secrets.EXAMPLE]
+fnox = "EXAMPLE_API_KEY"              # entry in the fork's fnox.toml, never a value
+hosts = ["api.example.com"]           # exact hosts; dropped from the box's direct egress
+header = "x-api-key"                  # default: Authorization: Bearer <value>
+mode = "reverse"                      # the box gets EXAMPLE_BASE_URL (default); mitm: a placeholder
+modes = ["dev"]                       # boxes that get it (default: dev)
+
+# Non-secret settings only. A pass:// value here still works (read on the host, shipped into the
+# box as env) but warns: move it to [secrets].
 [env]
-EXAMPLE_API_KEY = "pass://Example/Example API key/password"   # read with pass-cli on the host
-LOG_LEVEL = "debug"                                           # literal
+LOG_LEVEL = "debug"
