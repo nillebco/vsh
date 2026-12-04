@@ -628,7 +628,7 @@ def secrets_block() -> str:
     if not manifest.exists():
         die(f"projects declare [secrets] but the fork ships no fnox.toml ({manifest}): add one next to profile.env")
     out = ["", "# ---------------------------------------------------------------- project secrets",
-           "# From projects/*.toml [secrets]: varda's credential injector adds each value on the host;",
+           "# From secrets.toml and projects/*.toml [secrets]: varda's credential injector adds each value on the host;",
            "# the box gets <NAME>_BASE_URL (reverse) or a placeholder (mitm), never the value.", ""]
     for mode in MODES:
         if mode not in catalog:
