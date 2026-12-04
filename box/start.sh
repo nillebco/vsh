@@ -70,7 +70,8 @@ printf '\nNo password manager here: fnox and pass-cli have no session in this bo
 npmrc="${NPM_CONFIG_USERCONFIG:-${HOME:-/root}/.npmrc}"
 npm_begin="# >>> vsh: npm registry tokens (rewritten every session) >>>"
 npm_end="# <<< vsh <<<"
-if [ -f "$npmrc" ] && grep -qF "$npm_begin" "$npmrc"; then
+# Only a complete block: a begin marker without its end would make sed delete to the end of file.
+if [ -f "$npmrc" ] && grep -qxF "$npm_begin" "$npmrc" && grep -qxF "$npm_end" "$npmrc"; then
   sed -i "\|^$npm_begin\$|,\|^$npm_end\$|d" "$npmrc"
 fi
 # The project's secrets (VSH_SECRETS="NAME:reverse NAME:mitm NAME:mitm:npm=host1,host2"): varda's
@@ -99,6 +100,8 @@ if [ -n "${VSH_SECRETS:-}" ]; then
   done
   if [ -n "$npm_lines" ]; then
     mkdir -p "$(dirname "$npmrc")"
+    # A user npmrc without a final newline would glue the begin marker to its last line.
+    if [ -s "$npmrc" ] && [ -n "$(tail -c 1 "$npmrc")" ]; then echo >> "$npmrc"; fi
     printf '%s\n%s%s\n' "$npm_begin" "$npm_lines" "$npm_end" >> "$npmrc"
     echo "vsh: npm registry tokens (placeholders) in $npmrc" >&2
   fi

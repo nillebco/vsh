@@ -117,5 +117,13 @@ run
 check "next session without it: block removed" "! grep -q '_authToken\|vsh' \$HOME/.npmrc"
 check "user settings still kept" "grep -qx 'fund=false' \$HOME/.npmrc"
 check "npm still works without NODE_AUTH_TOKEN" "(cd /work/proj && npm config get fund >/dev/null 2>&1)"
+printf 'fund=false' > "$HOME/.npmrc"   # no final newline
+run VSH_SECRETS="NODE_AUTH_TOKEN:mitm:npm=npm.pkg.github.com"
+check "no final newline: user line kept intact" "grep -qx 'fund=false' \$HOME/.npmrc"
+run
+check "no final newline: block removed next session" "! grep -q '_authToken\|vsh' \$HOME/.npmrc"
+printf 'a=1\n# >>> vsh: npm registry tokens (rewritten every session) >>>\nfund=false\n' > "$HOME/.npmrc"
+run
+check "begin marker without end: user settings kept" "grep -qx 'fund=false' \$HOME/.npmrc"
 
 if [ "$fail" = 0 ]; then echo "ALL OK"; else echo "--- last start.log"; cat /tmp/start.log; exit 1; fi
