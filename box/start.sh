@@ -43,8 +43,8 @@ You run in $where
 
 git: the box holds no git credentials. Use the gcp MCP tools git_fetch, git_pull and git_push
 instead of \`git fetch\`, \`git pull\` and \`git push\`; commit, branch, merge and rebase locally.
-git_push publishes one branch and never main/master/release/*: work on a feature branch and
-ask the human to open the PR.
+git_push publishes one branch and never main/master/release/* (unless the gcp MCP server's
+instructions say this session may): otherwise work on a feature branch and ask the human to open the PR.
 EOF
 # The profile's extra mounts (knowledge bases, vaults…): tell the agent they exist.
 extra="$(for d in /opt/*/; do case "$d" in /opt/vsh/|/opt/claude-home/|/opt/codex-home/) ;; *) printf '%s ' "${d%/}";; esac; done)"
@@ -62,7 +62,6 @@ for d in $extra; do
   done
 done
 [ -s "$skills/.vsh-mounted" ] && echo "vsh: skills from the mounted folders: $(tr '\n' ' ' < "$skills/.vsh-mounted")" >&2
-[ "$mode" = office ] && printf '\nIn this office box git_push may also publish main (fast-forward only): the repo is\nmeant to be published directly, after the human confirms. git_fetch and rebase first.\n' >> "$CLAUDE_CONFIG_DIR/CLAUDE.md"
 printf '\nNo password manager here: fnox and pass-cli have no session in this box. A command that\nwants fnox exec runs on the host (ask the human); an API key the box needs is declared as a\nproject secret on the host (below, when the project has some).\n' >> "$CLAUDE_CONFIG_DIR/CLAUDE.md"
 # The npm registry tokens of this session (`npm = true` secrets): written into the user's npmrc as
 # a reference to the placeholder, never a value. The block is rewritten every session: a stale

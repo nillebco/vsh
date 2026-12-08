@@ -48,12 +48,9 @@ the agent homes and the toolchain are visible.
 
 git: the box holds no git credentials. Use the gcp MCP tools git_fetch, git_pull and git_push
 instead of ``git fetch``, ``git pull`` and ``git push``; commit, branch, merge and rebase locally.
-git_push publishes one branch and never main/master/release/*: work on a feature branch and
-ask the human to open the PR.
+git_push publishes one branch and never main/master/release/* (unless the gcp MCP server's
+instructions say this session may): otherwise work on a feature branch and ask the human to open the PR.
 "@
-if ($mode -eq "office") {
-    $instructions += "`nIn this office box git_push may also publish main (fast-forward only): the repo is`nmeant to be published directly, after the human confirms. git_fetch and rebase first.`n"
-}
 # The profile's extra mounts (knowledge bases, vaults...): tell the agent they exist.
 if ($env:VSH_MOUNTS) {
     $instructions += "`nAlso mounted (shared with the host, read them for context): $($env:VSH_MOUNTS -replace ';', ' ')`n"

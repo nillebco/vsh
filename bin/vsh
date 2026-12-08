@@ -839,8 +839,9 @@ def office_drive() -> list[str]:
     if not token.exists():
         die(f"no gdrive token at {token}: sign in first (gdrive login ... -t {token})")
     sheets = [arg for sid in P.get("OFFICE_SHEETS", "").split() for arg in ("--sheet", sid)]
-    # Office work publishes straight to the default branch (a knowledge base has no PRs).
-    pushes = [arg for b in P.get("OFFICE_PUSH", "main").split() for arg in ("--allow-push", b)]
+    # A repo published straight to main (a knowledge base) says so in its approved broker policy
+    # (git_push: {direct: [main]}); OFFICE_PUSH grants it to every office session.
+    pushes = [arg for b in P.get("OFFICE_PUSH", "").split() for arg in ("--allow-push", b)]
     return ["--gdrive-token", str(token)] + (["--gdrive-app-id", P["GDRIVE_APP_ID"]] if P.get("GDRIVE_APP_ID") else []) + sheets + pushes
 
 
