@@ -9,6 +9,9 @@ git fetch/pull/push with your credentials, so no box holds a token. Runs from th
   vsh [session] infra [--tenant NAME] [options] ["task"] ["description"]
   vsh [session] office [options] ["task"] ["description"]   meeting notes, knowledge: picked Drive files + git
   vsh [session] dev|infra|office --id N   move task N to that box (same repo, same conversation) and resume it
+  vsh import claude SESSION_ID [dev|infra|office] [--id N]
+                                     continue a claude conversation from this machine in a box, as a new
+                                     task (or task N)
   vsh "task"                         = the profile's DEFAULT_MODE
   vsh image                          build the box image and load it into msb (Windows: provision the toolchain)
   vsh secret set|rm NAME / list      Windows: a secret for the boxes, stored DPAPI-encrypted (CLAUDE_CODE_OAUTH_TOKEN,
@@ -844,6 +847,43 @@ def office_drive() -> list[str]:
     return ["--gdrive-token", str(token)] + (["--gdrive-app-id", P["GDRIVE_APP_ID"]] if P.get("GDRIVE_APP_ID") else []) + sheets + pushes
 
 
+SESSION_ID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+
+def claude_slug(project: str) -> str:
+    """The projects/ folder claude files a repo's conversations under: every non-alphanumeric is '-'."""
+    return re.sub(r"[^A-Za-z0-9]", "-", project)
+
+
+def import_claude(session_id: str, mode: str, task_id: str | None) -> str:
+    """Attach a claude conversation from this machine to a task (a new one, or task_id), then copy it
+    into the boxes' claude home as the repo's newest conversation, so the box's --continue picks it.
+    Returns the task id."""
+    if not SESSION_ID.fullmatch(session_id):
+        die(f"{session_id} is not a claude session id (claude --resume lists them)")
+    projects = Path(os.environ.get("CLAUDE_CONFIG_DIR") or HOME / ".claude") / "projects"
+    found = sorted(projects.glob(f"*/{session_id}.jsonl"))
+    if not found:
+        die(f"no claude session {session_id} under {projects}")
+    transcript = found[0]
+    target = ["--task", task_id] if task_id else ["--agent", NAME, "--sandbox", f"{NAME}-{mode}"]
+    out = subprocess.run([exe("varda"), "import", "claude", session_id, *target], capture_output=True, text=True)
+    imported = re.search(r"into task #(\d+)", out.stdout)
+    if out.returncode != 0 or not imported:
+        die(f"varda import failed: {(out.stderr or out.stdout).strip()}")
+    task_id = imported.group(1)
+    _, fields = task_file(task_id)
+    dest = AGENT_HOMES / "claude-home" / "projects" / claude_slug(fields["project"])
+    dest.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(transcript, dest / transcript.name)
+    extras = transcript.with_suffix("")  # <id>/: its subagents and large tool results
+    if extras.is_dir():
+        shutil.copytree(extras, dest / extras.name, dirs_exist_ok=True)
+    os.utime(dest / transcript.name)
+    say(f"claude session {session_id} is task {task_id}'s conversation")
+    return task_id
+
+
 def session(mode: str, tenant: str | None, task: str | None, description: str | None, task_id: str | None) -> int:
     """Start this session's broker, then run (or, with --id, move and resume) the task in the box."""
     if task_id:
@@ -1028,7 +1068,7 @@ def take(args: list[str], *flags: str) -> str | None:
 
 def main(argv: list[str]) -> int:
     args = list(argv)
-    commands = {"setup", "dev", "infra", "office", "image", "doctor", "render", "secret", "help", "-h", "--help"}
+    commands = {"setup", "dev", "infra", "office", "import", "image", "doctor", "render", "secret", "help", "-h", "--help"}
     if args and args[0] == "session":
         args.pop(0)
         if not args or args[0] not in ("dev", "infra", "office"):
@@ -1056,6 +1096,14 @@ def main(argv: list[str]) -> int:
         return secret_cmd(args)
     if cmd == "doctor":
         return doctor()
+    if cmd == "import":
+        task_id = take(args, "--id")
+        tenant = take(args, "--tenant", "-t")
+        mode = args.pop() if len(args) == 3 and args[2] in ("dev", "infra", "office") else P.get("DEFAULT_MODE", "dev")
+        if len(args) != 2 or args[0] != "claude":
+            die(f"usage: {NAME} import claude SESSION_ID [dev|infra|office] [--id N]")
+        os.environ["VSH_AGENT"] = "claude"
+        return session(mode, tenant, None, None, import_claude(args[1], mode, task_id))
     agent = take(args, "--agent", "-a")
     if agent:
         if agent not in ("claude", "codex", "sh"):

@@ -50,6 +50,7 @@ log="$VSH_TEST_LOG"
 } >> "$log"
 case "$1 $2" in
   "task resolve") printf '%s\\n' "$VSH_TEST_TASK" ;;
+  "import claude") printf 'imported claude session %s into task #7 %s\\n' "$3" "$VSH_TEST_TASK" ;;
 esac
 exit 0
 """
@@ -423,6 +424,52 @@ class VshTest(unittest.TestCase):
         self.run_session("dev", "12")
         self.assertIn("secrets:\n- FIELDPULSE\n", state.read_text())
         self.assertIn("secrets:\n- FIELDPULSE\n", definition.read_text())
+
+    # ------------------------------------------------------------ import claude
+
+    SESSION = "0b47c9e8-45a5-421a-b1c4-e6968fa49ed8"
+
+    def claude_session(self) -> Path:
+        project = self.home / ".claude" / "projects" / "-somewhere-else"
+        (project / self.SESSION / "subagents").mkdir(parents=True)
+        (project / self.SESSION / "subagents" / "agent-1.jsonl").write_text("{}\n")
+        transcript = project / f"{self.SESSION}.jsonl"
+        transcript.write_text('{"type":"user","cwd":"/somewhere/else"}\n')
+        os.utime(transcript, (0, 0))
+        task = self.tmp / "7-t.md"
+        task.write_text(f"---\nid: 7\nproject: {self.repo}\nassignee: vsh\n---\n\n# t\n")
+        os.environ["VSH_TEST_TASK"] = str(task)
+        return transcript
+
+    def test_import_creates_a_task_and_files_the_conversation_for_the_box(self) -> None:
+        self.claude_session()
+        vsh = self.load()
+        self.assertEqual(vsh.import_claude(self.SESSION, "dev", None), "7")
+        argv = next(line for line in self.log.read_text().splitlines() if line.startswith("ARGV [import]"))
+        self.assertEqual(argv, f"ARGV [import] [claude] [{self.SESSION}] [--agent] [vsh] [--sandbox] [vsh-dev]")
+        # filed under the TASK's repo (where the box runs), not where the session ran
+        box = self.home / ".local" / "state" / "vsh" / "claude-home" / "projects" / vsh.claude_slug(str(self.repo))
+        copied = box / f"{self.SESSION}.jsonl"
+        self.assertTrue(copied.is_file())
+        self.assertGreater(copied.stat().st_mtime, 0)  # newest: the box's --continue picks it
+        self.assertTrue((box / self.SESSION / "subagents" / "agent-1.jsonl").is_file())
+
+    def test_import_into_an_existing_task(self) -> None:
+        self.claude_session()
+        vsh = self.load()
+        vsh.import_claude(self.SESSION, "infra", "7")
+        self.assertIn(f"ARGV [import] [claude] [{self.SESSION}] [--task] [7]", self.log.read_text())
+
+    def test_import_refuses_a_bad_or_unknown_session_id(self) -> None:
+        vsh = self.load()
+        with self.assertRaises(SystemExit):
+            vsh.import_claude("../../etc/passwd", "dev", None)
+        with self.assertRaises(SystemExit):
+            vsh.import_claude(self.SESSION, "dev", None)  # no such transcript
+        self.assertNotIn("[import]", self.log.read_text())
+
+    def test_claude_slug_matches_claude(self) -> None:
+        self.assertEqual(self.load().claude_slug("/Users/me/dev/my_app.v2"), "-Users-me-dev-my-app-v2")
 
 
 if __name__ == "__main__":
