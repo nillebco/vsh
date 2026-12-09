@@ -49,9 +49,15 @@ vsh infra "why is prod 500ing"        # default tenant; remembered per repo
 vsh infra --tenant globex "deploy"    # another identity
 vsh dev --egress api.example.com "…"  # extra hosts for this session
 vsh session infra --id 12             # move task 12 to the other box and continue it
+vsh import claude <session-id> dev    # continue a plain `claude` conversation from this machine in a box
 vsh office "integrate today's meeting notes"   # GDRIVE_TOKEN in profile.env; the Picker opens on the host
 vsh doctor
 ```
+
+`vsh import claude` needs a varda with `varda import` (it records the session on the task). The
+conversation is copied into the boxes' claude home (`~/.local/state/vsh/claude-home`) under the
+task's repo, so the box sees what you discussed, nothing more. `--id N` attaches it to task N instead
+of a new task.
 
 ### Per-project policy
 

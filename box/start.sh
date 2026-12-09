@@ -242,7 +242,7 @@ prompt=""
 [ "$agent" = sh ] && exec sh
 if [ -n "${VSH_CONTINUE:-}" ]; then
   # Continue only when there is a conversation to continue; otherwise start the task afresh.
-  slug="$(printf %s "$project" | tr '/.' '--')"
+  slug="$(printf %s "$project" | sed 's/[^A-Za-z0-9]/-/g')"
   case "$agent" in
     codex) if [ -n "$(ls -A "$CODEX_HOME/sessions" 2>/dev/null)" ]; then
              echo "vsh: continuing the last codex conversation" >&2
