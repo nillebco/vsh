@@ -102,10 +102,8 @@ optional = true
 command = 'if [ -f "${VSH_ENV_FILE:-/nonexistent}" ]; then base64 -i "$VSH_ENV_FILE" | tr -d "\\n"; fi'
 env = "VSH_ENV_B64"
 optional = true
-[[agents.@NAME@.credentials]]
-command = '@CLAUDE_TOKEN_CMD@'
-env = "CLAUDE_CODE_OAUTH_TOKEN"
-optional = true
+# Claude Code's OAuth token is not a credential here: claude_login_block (bin/vsh) appends it as
+# an injector secret, so the box only gets a placeholder.
 [[agents.@NAME@.credentials]]
 command = "if [ -f '@HOME@/.codex/auth.json' ]; then base64 -i '@HOME@/.codex/auth.json' | tr -d '\\n'; fi"
 env = "CODEX_AUTH_B64"
