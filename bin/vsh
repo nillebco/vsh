@@ -651,7 +651,7 @@ def secrets_block() -> str:
 def pass_session() -> None:
     """The pass-cli session for the fnox runs of this session's secrets (varda reads its dir from
     VSH_PASS_SESSION_DIR): PASS_SCOPE logs in with that scope's vault-scoped token; without it,
-    PASS_SESSION_DIR names an existing session (e.g. a work account), as for pass:// [env] values."""
+    PASS_SESSION_DIR names an existing session (e.g. a work account)."""
     scope = P.get("PASS_SCOPE")
     if not scope:
         if P.get("PASS_SESSION_DIR"):
@@ -672,26 +672,13 @@ def pass_session() -> None:
     os.environ["VSH_PASS_SESSION_DIR"] = out.stdout.strip().splitlines()[-1]
 
 
-def resolve_secret(name: str, value: str) -> str | None:
-    """`pass://<vault>/<item title>/<field>` is read from Proton Pass on the host; anything else is literal.
-    None (with a warning) when it cannot be read: one missing secret must not block every session."""
-    if not value.startswith("pass://"):
-        return value
-    say(f"[env] {name} is a secret shipped into the box: move it to [secrets.{name}] "
-        f"(varda injects it on the host; the box never sees the value)")
-    try:
-        vault, title, field = value[len("pass://"):].split("/", 2)
-    except ValueError:
-        die(f"{name}: {value!r} is not pass://<vault>/<item title>/<field>")
-    env = dict(os.environ)
-    if P.get("PASS_SESSION_DIR"):
-        env["PROTON_PASS_SESSION_DIR"] = str(Path(P["PASS_SESSION_DIR"]).expanduser())
-    out = subprocess.run([exe("pass-cli"), "item", "view", "--vault-name", vault, "--item-title", title, "--field", field],
-                         capture_output=True, text=True, env=env)
-    if out.returncode != 0 or not out.stdout.strip():
-        say(f"{name} not set: cannot read {value} from Proton Pass ({out.stderr.strip()[:200] or 'empty'})")
-        return None
-    return out.stdout.rstrip("\n")
+def env_value(name: str, value: str) -> str:
+    """A project's [env] value, shipped into the box as is: non-secret only. A `pass://` reference
+    is refused instead of read: its value would land in the box env, one `env` away from the model."""
+    if value.startswith("pass://"):
+        die(f"projects: [env] {name} = {value!r} would ship a secret into the box: declare it as "
+            f"[secrets.{name}] instead (varda's injector adds it on the host; the box never sees it)")
+    return value
 
 
 def session_env(conf: dict, mode: str, sessions: Path) -> str | None:
@@ -703,9 +690,7 @@ def session_env(conf: dict, mode: str, sessions: Path) -> str | None:
     for name, value in (conf.get("env") or {}).items():
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
             die(f"projects: {name!r} is not an environment variable name")
-        resolved = resolve_secret(name, str(value))
-        if resolved is not None:
-            values[name] = resolved
+        values[name] = env_value(name, str(value))
     if not values:
         return None
     names = list(values)

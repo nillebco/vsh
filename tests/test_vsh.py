@@ -252,17 +252,11 @@ class VshTest(unittest.TestCase):
             with self.subTest(conf=conf), self.assertRaises(SystemExit):
                 vsh.project_secrets(conf, "t.toml")
 
-    def test_env_pass_value_warns(self) -> None:
+    def test_env_pass_value_is_refused(self) -> None:
         vsh = self.load()
-        write_exe(self.bin / "pass-cli", "#!/bin/sh\necho fake-value\n")
-        import contextlib
-        import io
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
-            self.assertEqual(vsh.resolve_secret("API_KEY", "pass://V/Item/password"), "fake-value")
-            self.assertEqual(vsh.resolve_secret("LOG_LEVEL", "debug"), "debug")
-        self.assertIn("move it to [secrets.API_KEY]", err.getvalue())
-        self.assertNotIn("LOG_LEVEL", err.getvalue())
+        self.assertEqual(vsh.env_value("LOG_LEVEL", "debug"), "debug")
+        with self.assertRaises(SystemExit):
+            vsh.env_value("API_KEY", "pass://V/Item/password")
 
     def test_toml_value_escapes_or_refuses(self) -> None:
         vsh = self.load()

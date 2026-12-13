@@ -94,8 +94,8 @@ optional = true
 command = 'if [ -n "${VSH_SECRETS:-}" ]; then printf %s "$VSH_SECRETS"; fi'
 env = "VSH_SECRETS"
 optional = true
-# The project's [env] (projects/<repo>.toml, non-secret values; a legacy pass:// value is still
-# read on the host), as shell exports, base64: start.sh exports them for the agent. Like every
+# The project's [env] (projects/<repo>.toml, non-secret values only; pass:// is refused), as
+# shell exports, base64: start.sh exports them for the agent. Like every
 # credential, varda stages it in the box for that session only (never in the repo or the
 # persisted agent home).
 [[agents.@NAME@.credentials]]

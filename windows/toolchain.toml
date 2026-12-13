@@ -135,4 +135,4 @@ path = ['host\bin']
 side = "host"
 host_fallback = "pass-cli"
 optional = true
-# pass:// values in projects/<repo>.toml. Sign in once: `pass-cli login`.
+# Host-side Proton Pass reads for the projects' [secrets]. Sign in once: `pass-cli login`.
