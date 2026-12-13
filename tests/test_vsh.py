@@ -252,6 +252,16 @@ class VshTest(unittest.TestCase):
             with self.subTest(conf=conf), self.assertRaises(SystemExit):
                 vsh.project_secrets(conf, "t.toml")
 
+    def test_claude_login_goes_through_the_injector(self) -> None:
+        import tomllib
+        vsh = self.load()
+        vsh.P["CLAUDE_TOKEN_CMD"] = "mint-claude-token"
+        login = tomllib.loads(vsh.claude_login_block())["agents"][vsh.NAME]["secrets"]["CLAUDE_CODE_OAUTH_TOKEN"]
+        self.assertEqual(login, {"command": "mint-claude-token", "hosts": ["api.anthropic.com"], "mode": "mitm",
+                                 "placeholder_prefix": "sk-ant-oat01-", "always": True})
+        vsh.P["CLAUDE_TOKEN_CMD"] = ""
+        self.assertEqual(vsh.claude_login_block(), "")
+
     def test_env_pass_value_is_refused(self) -> None:
         vsh = self.load()
         self.assertEqual(vsh.env_value("LOG_LEVEL", "debug"), "debug")

@@ -284,8 +284,6 @@ def build_config() -> str:
         "OFFICE_EGRESS": json.dumps(["host"] + MODEL_HOSTS + P.get("OFFICE_EGRESS", "").split()),
         "GIT_NAME": toml_str(name),
         "GIT_EMAIL": toml_str(email),
-        # single-quoted TOML strings: a command must not contain a quote
-        "CLAUDE_TOKEN_CMD": (P.get("CLAUDE_TOKEN_CMD") or "true").replace("'", ""),
     }
     if WINDOWS:
         values |= windows_values()
@@ -295,6 +293,7 @@ def build_config() -> str:
     if leftover:
         die(f"template has unknown placeholders: {', '.join(sorted(set(leftover)))}")
     text += secrets_block()
+    text += claude_login_block()
     try:
         tomllib.loads(text)  # never write a block varda can't parse
     except tomllib.TOMLDecodeError as err:
@@ -619,6 +618,26 @@ def toml_value(value) -> str:
         "\\\\" if c == "\\" else '\\"' if c == '"' else f"\\u{ord(c):04x}" if ord(c) < 0x20 or ord(c) == 0x7F else c
         for c in value)
     return f'"{escaped}"'
+
+
+def claude_login_block() -> str:
+    """Claude Code's OAuth token through varda's injector: the box gets an sk-ant-oat01- placeholder,
+    the host's CLAUDE_TOKEN_CMD output is added on api.anthropic.com only. `always` selects it on
+    every run without --secret (varda >= PR #43; an older varda ignores the key and claude asks
+    for a login). Windows keeps its DPAPI secret."""
+    command = P.get("CLAUDE_TOKEN_CMD", "").replace("'", "")
+    if WINDOWS or not command:
+        return ""
+    return "\n".join([
+        "", "# ---------------------------------------------------------------- Claude login",
+        "# The token stays on the host: the box only ever sees a placeholder.",
+        f"[agents.{NAME}.secrets.CLAUDE_CODE_OAUTH_TOKEN]",
+        f"command = {toml_value(command)}",
+        'hosts = ["api.anthropic.com"]',
+        'mode = "mitm"',
+        'placeholder_prefix = "sk-ant-oat01-"',
+        "always = true", "",
+    ])
 
 
 def secrets_block() -> str:
