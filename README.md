@@ -113,15 +113,15 @@ default tenant, Windows secrets). A fork can add:
   name ([example](examples/project.toml)). `egress` (dev box) and `infra_egress` add hosts, also
   to tasks resumed with `--id`. `[secrets.NAME]` gives the box an API key without the key
   (below). `[env]` sets non-secret variables in the box; `env_modes` (default dev and infra) says
-  which boxes get them. A `pass://<vault>/<item title>/<field>` value in `[env]` is still read
-  from Proton Pass on the host and shipped into the box, with a warning: move it to `[secrets]`.
+  which boxes get them. A `pass://` value in `[env]` is refused: it would put the secret in the
+  box env, so declare it in `[secrets]`.
 - `secrets.toml`: `[secrets.NAME]` that every session of their `modes` selects, whatever the
   repo, e.g. a package registry token ([example](examples/secrets.toml)). Same keys as in
   `projects/`; a name declared in both must have the same definition.
 - `fnox.toml`: the [fnox](https://github.com/jdx/fnox) manifest the projects' `[secrets]` name
   ([example](examples/fnox.toml)), installed with the copy; `PASS_SCOPE` in `profile.env` logs
   fnox's pass-cli in with that scope's vault-scoped token (`pass-cli-pat-login SCOPE`); without
-  it, `PASS_SESSION_DIR` (an existing session, e.g. a work account) is used, as for `[env]`.
+  it, `PASS_SESSION_DIR` (an existing session, e.g. a work account) is used.
 
 Keep `upstream` pointing here and `git pull upstream main` to take fixes.
 
