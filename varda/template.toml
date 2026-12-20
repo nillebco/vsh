@@ -67,6 +67,10 @@ args = ["-c", "exec /opt/vsh/start.sh {project} --batch"]
 # and follow a task from one box to the other.
 CLAUDE_CONFIG_DIR = "/opt/claude-home"
 CODEX_HOME = "/opt/codex-home"
+PI_CODING_AGENT_DIR = "/opt/pi-home"
+PI_OFFLINE = "1"
+PI_SKIP_VERSION_CHECK = "1"
+PI_TELEMETRY = "0"
 IS_SANDBOX = "1"
 
 # Credential commands run on the host, with the environment `@NAME@` exported for this session:
@@ -107,4 +111,10 @@ optional = true
 [[agents.@NAME@.credentials]]
 command = "if [ -f '@HOME@/.codex/auth.json' ]; then base64 -i '@HOME@/.codex/auth.json' | tr -d '\\n'; fi"
 env = "CODEX_AUTH_B64"
+optional = true
+# Pi's provider logins (~/.pi/agent/auth.json), staged per session like codex's: never left in the
+# shared pi home.
+[[agents.@NAME@.credentials]]
+command = "if [ -f '@HOME@/.pi/agent/auth.json' ]; then base64 -i '@HOME@/.pi/agent/auth.json' | tr -d '\\n'; fi"
+env = "PI_AUTH_B64"
 optional = true

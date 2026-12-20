@@ -2,6 +2,7 @@
 # counterpart of start.sh: wires the session's gcp-broker as an MCP server (git in both modes,
 # Google Cloud in infra), then starts the agent picked by VSH_AGENT: claude (default), codex or sh
 # (a PowerShell prompt). VSH_CONTINUE=1 continues the repo's last conversation.
+# When varda wires its orchestration broker, its tools are exposed too via varda-mcp-bridge.py.
 #
 #   start.ps1 PROJECT [--batch]
 param(
@@ -14,7 +15,8 @@ function Say([string]$Msg) { [Console]::Error.WriteLine("vsh: $Msg") }
 
 $claudeHome = $env:CLAUDE_CONFIG_DIR
 $codexHome = $env:CODEX_HOME
-New-Item -ItemType Directory -Force $claudeHome, $codexHome | Out-Null
+$piHome = $env:PI_CODING_AGENT_DIR
+New-Item -ItemType Directory -Force $claudeHome, $codexHome, $piHome | Out-Null
 # Skip claude's first-run screens; the box is the security boundary.
 $claudeJson = Join-Path $claudeHome ".claude.json"
 if (-not (Test-Path $claudeJson)) {
@@ -25,6 +27,11 @@ if ($env:CODEX_AUTH_B64) {
     [IO.File]::WriteAllBytes((Join-Path $codexHome "auth.json"), [Convert]::FromBase64String($env:CODEX_AUTH_B64))
 }
 Remove-Item Env:CODEX_AUTH_B64 -ErrorAction SilentlyContinue
+Remove-Item (Join-Path $piHome "auth.json") -ErrorAction SilentlyContinue
+if ($env:PI_AUTH_B64) {
+    [IO.File]::WriteAllBytes((Join-Path $piHome "auth.json"), [Convert]::FromBase64String($env:PI_AUTH_B64))
+}
+Remove-Item Env:PI_AUTH_B64 -ErrorAction SilentlyContinue
 $cfg = Join-Path $codexHome "config.toml"
 if (-not (Test-Path $cfg)) { New-Item -ItemType File $cfg | Out-Null }
 $text = [IO.File]::ReadAllText($cfg)
@@ -101,21 +108,46 @@ if ($env:VSH_SECRETS) {
 Remove-Item Env:VSH_SECRETS -ErrorAction SilentlyContinue
 Set-Content -Encoding UTF8 (Join-Path $claudeHome "CLAUDE.md") $instructions
 Set-Content -Encoding UTF8 (Join-Path $codexHome "AGENTS.md") $instructions
+Set-Content -Encoding UTF8 (Join-Path $piHome "AGENTS.md") $instructions
+$vardaBridge = Join-Path $PSScriptRoot "varda-mcp-bridge.py"
+$vardaMcp = [bool]($env:VARDA_MCP_SOCKET -or $env:VARDA_MCP_PORT -or $env:VARDA_MCP_ADDR)
 
 # The home persists: drop the last session's broker registration, then add this one's.
 claude mcp remove --scope user gcp *> $null
+claude mcp remove --scope user varda *> $null
 $text = [regex]::Replace($text, '(?ms)^\[mcp_servers\.gcp\]\r?\n.*?^bearer_token_env_var[^\n]*\n?', '')
+$text = [regex]::Replace($text, '(?ms)^\[mcp_servers\.varda\]\r?\n.*?^args = [^\n]*\n?', '')
 if ($env:GCP_BROKER_URL -and $env:GCP_BROKER_TOKEN) {
     claude mcp add --scope user --transport http gcp $env:GCP_BROKER_URL --header "Authorization: Bearer $($env:GCP_BROKER_TOKEN)" *> $null
     if ($LASTEXITCODE -ne 0) { Say "could not register the gcp broker with claude" }
     $text += "`n[mcp_servers.gcp]`nurl = `"$($env:GCP_BROKER_URL)`"`nbearer_token_env_var = `"GCP_BROKER_TOKEN`"`n"
-    if ($mode -eq "infra") { Say "infra box; Google Cloud and git through the gcp broker ($($env:GCP_BROKER_URL))" }
+    if ($mode -eq "infra") { Say "infra box; cloud and git through the broker ($($env:GCP_BROKER_URL))" }
     elseif ($mode -eq "office") { Say "office box; picked Google Drive files and git through the broker ($($env:GCP_BROKER_URL))" }
     else { Say "dev box; git fetch/pull/push through the broker ($($env:GCP_BROKER_URL))" }
 } else {
     Say "$mode box without a broker (no git push, no cloud): start sessions with the vsh command"
 }
+if ($vardaMcp) {
+    claude mcp add --scope user varda -- python3 $vardaBridge *> $null
+    if ($LASTEXITCODE -ne 0) { Say "could not register varda's MCP tools with claude" }
+    $text += "`n[mcp_servers.varda]`ncommand = `"python3`"`nargs = [`"$vardaBridge`"]`n"
+    Say "varda task/orchestration MCP tools available as mcp server 'varda'"
+}
 [IO.File]::WriteAllText($cfg, $text)
+$mcpServers = @{}
+if ($env:GCP_BROKER_URL -and $env:GCP_BROKER_TOKEN) {
+    $mcpServers["gcp"] = @{ url = $env:GCP_BROKER_URL; headers = @{ Authorization = "Bearer `${GCP_BROKER_TOKEN}" };
+                            description = "Host-side git, GitHub and cloud tools" }
+}
+if ($vardaMcp) {
+    $vardaEnv = @{}
+    foreach ($k in "VARDA_MCP_SOCKET", "VARDA_MCP_ADDR", "VARDA_MCP_PORT", "VARDA_MCP_HOST") {
+        if (Get-Item -Path "Env:$k" -ErrorAction SilentlyContinue) { $vardaEnv[$k] = (Get-Item -Path "Env:$k").Value }
+    }
+    $mcpServers["varda"] = @{ command = "python3"; args = @($vardaBridge); env = $vardaEnv;
+                              description = "Varda task board and orchestration tools" }
+}
+@{ mcpServers = $mcpServers } | ConvertTo-Json -Depth 6 | Set-Content -Encoding UTF8 (Join-Path $piHome "mcp.json")
 
 # MITM secrets: varda stages a per-task CA and points the OpenSSL variables at a bundle and
 # NODE_EXTRA_CA_CERTS at the CA. schannel clients (git's default backend, .NET, PowerShell) read the
@@ -187,12 +219,13 @@ $agent = if ($env:VSH_AGENT) { $env:VSH_AGENT } else { "claude" }
 if ($Batch -eq "--batch") {  # varda non-interactive run: the prompt arrives on stdin
     $prompt = [Console]::In.ReadToEnd()
     if ($agent -eq "codex") { $prompt | codex exec --cd $Project --sandbox danger-full-access --skip-git-repo-check - }
+    elseif ($agent -eq "pi") { $prompt | pi -p }
     else { $prompt | claude -p --permission-mode bypassPermissions }
     exit $LASTEXITCODE
 }
 $prompt = ""
 if ($env:VARDA_PROMPT_FILE -and (Test-Path $env:VARDA_PROMPT_FILE)) { $prompt = Get-Content -Raw $env:VARDA_PROMPT_FILE }
-# The session ends with the agent: quitting claude/codex closes the box (--agent sh for a shell).
+# The session ends with the agent: quitting claude/codex/pi closes the box (--agent sh for a shell).
 if ($agent -eq "sh") { & powershell.exe -NoLogo -NoProfile; exit $LASTEXITCODE }
 if ($env:VSH_CONTINUE) {
     # Continue only when there is a conversation to continue; otherwise start the task afresh.
@@ -201,6 +234,12 @@ if ($env:VSH_CONTINUE) {
         if (Get-ChildItem -Force (Join-Path $codexHome "sessions") -ErrorAction SilentlyContinue) {
             Say "continuing the last codex conversation"
             codex resume --last --dangerously-bypass-approvals-and-sandbox -C $Project
+            exit $LASTEXITCODE
+        }
+    } elseif ($agent -eq "pi") {
+        if (Get-ChildItem -Force (Join-Path $piHome "sessions") -ErrorAction SilentlyContinue) {
+            Say "continuing the last pi conversation"
+            pi --continue
             exit $LASTEXITCODE
         }
     } elseif (Get-ChildItem (Join-Path $claudeHome "projects\$slug\*.jsonl") -ErrorAction SilentlyContinue) {
@@ -212,5 +251,6 @@ if ($env:VSH_CONTINUE) {
 }
 $promptArgs = @(); if ($prompt) { $promptArgs = @($prompt) }
 if ($agent -eq "codex") { codex --no-daemon --dangerously-bypass-approvals-and-sandbox -C $Project @promptArgs }
+elseif ($agent -eq "pi") { pi @promptArgs }
 else { claude @promptArgs --permission-mode bypassPermissions }
 exit $LASTEXITCODE

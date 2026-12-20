@@ -1,8 +1,10 @@
 #!/bin/sh
 # Runs INSIDE the box (mounted read-only at /opt/vsh). The box's VSH_MODE (dev or infra) says
 # what it is; this wires the session's gcp-broker as an MCP server (git in both modes, Google
-# Cloud in infra), then starts the agent picked by VSH_AGENT: claude (default), codex or sh.
+# Cloud in infra), then starts the agent picked by VSH_AGENT: claude (default), codex, pi or sh.
 # VSH_CONTINUE=1 continues the repo's last conversation (a task moved from the other box).
+# When varda wires its orchestration broker (VARDA_MCP_SOCKET / VARDA_MCP_PORT), its task-board
+# and orchestration tools are exposed too, through varda-mcp-bridge.py.
 #
 #   start.sh PROJECT [--batch]
 set -u
@@ -11,8 +13,13 @@ mode="${VSH_MODE:-dev}"
 
 CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR:-/opt/claude-home}"
 CODEX_HOME="${CODEX_HOME:-/opt/codex-home}"
-export CLAUDE_CONFIG_DIR CODEX_HOME
-mkdir -p "$CLAUDE_CONFIG_DIR" "$CODEX_HOME" && chmod 700 "$CLAUDE_CONFIG_DIR" "$CODEX_HOME"
+PI_CODING_AGENT_DIR="${PI_CODING_AGENT_DIR:-/opt/pi-home}"
+export CLAUDE_CONFIG_DIR CODEX_HOME PI_CODING_AGENT_DIR
+mkdir -p "$CLAUDE_CONFIG_DIR" "$CODEX_HOME" 2>/dev/null || true
+chmod 700 "$CLAUDE_CONFIG_DIR" "$CODEX_HOME" 2>/dev/null || true
+mkdir -p "$PI_CODING_AGENT_DIR" 2>/dev/null || PI_CODING_AGENT_DIR="${TMPDIR:-/tmp}/vsh-pi-home"
+mkdir -p "$PI_CODING_AGENT_DIR" 2>/dev/null || true
+chmod 700 "$PI_CODING_AGENT_DIR" 2>/dev/null || true
 # Skip claude's first-run screens; the box is the security boundary.
 [ -f "$CLAUDE_CONFIG_DIR/.claude.json" ] || \
   printf '{"hasCompletedOnboarding":true,"bypassPermissionsModeAccepted":true,"theme":"dark"}' \
@@ -22,8 +29,10 @@ mkdir -p "$CLAUDE_CONFIG_DIR" "$CODEX_HOME" && chmod 700 "$CLAUDE_CONFIG_DIR" "$
 # later box. It is staged in a per-session home (codex_home below); drop any copy left there
 # by an earlier version of this script. Kept out of the environment of everything start.sh runs.
 rm -f "$CODEX_HOME/auth.json"
+rm -f "$PI_CODING_AGENT_DIR/auth.json"
 codex_auth_b64="${CODEX_AUTH_B64:-}"
-unset CODEX_AUTH_B64
+pi_auth_b64="${PI_AUTH_B64:-}"
+unset CODEX_AUTH_B64 PI_AUTH_B64
 cfg="$CODEX_HOME/config.toml"
 touch "$cfg"
 grep -qF "[projects.\"$project\"]" "$cfg" || printf '\n[projects."%s"]\ntrust_level = "trusted"\n' "$project" >> "$cfg"
@@ -47,7 +56,14 @@ git_push publishes one branch and never main/master/release/* (unless the gcp MC
 instructions say this session may): otherwise work on a feature branch and ask the human to open the PR.
 EOF
 # The profile's extra mounts (knowledge bases, vaults…): tell the agent they exist.
-extra="$(for d in /opt/*/; do case "$d" in /opt/vsh/|/opt/claude-home/|/opt/codex-home/) ;; *) printf '%s ' "${d%/}";; esac; done)"
+extra=""
+for d in /opt/*/; do
+  case "$d" in
+    /opt/vsh/|/opt/claude-home/|/opt/codex-home/|/opt/pi-home/) ;;
+    *) extra="$extra ${d%/}" ;;
+  esac
+done
+extra="${extra# }"
 [ -n "$extra" ] && printf '\nAlso mounted (shared with the host, read them for context): %s\n' "$extra" >> "$CLAUDE_CONFIG_DIR/CLAUDE.md"
 # Skills shipped by a mounted folder (<mount>/.claude/skills/<name>/SKILL.md) load in every session,
 # whatever the project: copies in the agent home, refreshed each start (the last set is removed).
@@ -108,6 +124,7 @@ if [ -n "${VSH_SECRETS:-}" ]; then
 fi
 unset VSH_SECRETS
 cp "$CLAUDE_CONFIG_DIR/CLAUDE.md" "$CODEX_HOME/AGENTS.md"
+[ -d "$PI_CODING_AGENT_DIR" ] && cp "$CLAUDE_CONFIG_DIR/CLAUDE.md" "$PI_CODING_AGENT_DIR/AGENTS.md"
 
 # MITM secrets: varda stages a per-task CA and points the OpenSSL variables at a bundle and
 # NODE_EXTRA_CA_CERTS at the CA. Clients that read only the system store (dotnet/NuGet, some
@@ -127,15 +144,22 @@ elif [ -f "$sys_ca" ]; then
   rm -f "$sys_ca" 2>/dev/null && update-ca-certificates --fresh >/dev/null 2>&1
 fi
 
+varda_bridge="$(dirname "$0")/varda-mcp-bridge.py"
+varda_mcp=0
+if [ -n "${VARDA_MCP_SOCKET:-}" ] || [ -n "${VARDA_MCP_PORT:-}" ] || [ -n "${VARDA_MCP_ADDR:-}" ]; then
+  varda_mcp=1
+fi
 claude mcp remove --scope user gcp >/dev/null 2>&1 || true   # the home persists: drop the last session's
+claude mcp remove --scope user varda >/dev/null 2>&1 || true
 sed -i '/^\[mcp_servers\.gcp\]$/,/^bearer_token_env_var/d' "$cfg"
+sed -i '/^\[mcp_servers\.varda\]$/,/^args = /d' "$cfg"
 if [ -n "${GCP_BROKER_URL:-}" ] && [ -n "${GCP_BROKER_TOKEN:-}" ]; then
   claude mcp add --scope user --transport http gcp "$GCP_BROKER_URL" \
     --header "Authorization: Bearer $GCP_BROKER_TOKEN" >/dev/null 2>&1 \
     || echo "vsh: could not register the gcp broker with claude" >&2
   printf '\n[mcp_servers.gcp]\nurl = "%s"\nbearer_token_env_var = "GCP_BROKER_TOKEN"\n' "$GCP_BROKER_URL" >> "$cfg"
   if [ "$mode" = infra ]; then
-    echo "vsh: infra box; Google Cloud and git through the gcp broker ($GCP_BROKER_URL)" >&2
+    echo "vsh: infra box; cloud and git through the broker ($GCP_BROKER_URL)" >&2
   elif [ "$mode" = office ]; then
     echo "vsh: office box; picked Google Drive files and git through the broker ($GCP_BROKER_URL)" >&2
   else
@@ -143,6 +167,12 @@ if [ -n "${GCP_BROKER_URL:-}" ] && [ -n "${GCP_BROKER_TOKEN:-}" ]; then
   fi
 else
   echo "vsh: $mode box without a broker (no git push, no cloud): start sessions with the vsh command" >&2
+fi
+if [ "$varda_mcp" = 1 ]; then
+  claude mcp add --scope user varda -- python3 "$varda_bridge" >/dev/null 2>&1 \
+    || echo "vsh: could not register varda's MCP tools with claude" >&2
+  printf '\n[mcp_servers.varda]\ncommand = "python3"\nargs = ["%s"]\n' "$varda_bridge" >> "$cfg"
+  echo "vsh: varda task/orchestration MCP tools available as mcp server 'varda'" >&2
 fi
 
 # The project's [env], resolved on the host for this session only (secrets belong in [secrets]).
@@ -200,6 +230,7 @@ codex_save() {
 forward() {
   got="$1"
   [ -n "${codex_pid:-}" ] && kill -s "$1" "$codex_pid" 2>/dev/null
+  [ -n "${pi_pid:-}" ] && kill -s "$1" "$pi_pid" 2>/dev/null
 }
 run_codex() {
   got=""
@@ -226,19 +257,100 @@ run_codex() {
   codex_save
   exit "$rc"
 }
+# pi keeps its login in ~/.pi/agent/auth.json; like codex it is staged in a per-session home in
+# RAM, while settings, models and sessions persist in the shared pi home.
+pi_home() {
+  pi_persist="$PI_CODING_AGENT_DIR"
+  pi_session_home=""
+  for base in /dev/shm "${TMPDIR:-/tmp}"; do
+    [ -d "$base" ] && [ -w "$base" ] && pi_session_home="$(mktemp -d "$base/pi-home.XXXXXX")" && break
+  done
+  [ -n "$pi_session_home" ] || { echo "vsh: no private place for the pi login; pi starts logged out" >&2; return; }
+  chmod 700 "$pi_session_home"
+  mkdir -p "$pi_persist/sessions"
+  for e in "$pi_persist"/* "$pi_persist"/.[!.]* "$pi_persist"/..?*; do
+    [ -e "$e" ] || [ -L "$e" ] || continue
+    case "$(basename "$e")" in auth.json|mcp.json) continue ;; esac
+    ln -s "$e" "$pi_session_home/$(basename "$e")"
+  done
+  if [ -n "$pi_auth_b64" ]; then
+    (umask 077; printf %s "$pi_auth_b64" | base64 -d > "$pi_session_home/auth.json")
+  fi
+  PI_CODING_AGENT_DIR="$pi_session_home"
+  export PI_CODING_AGENT_DIR
+  write_pi_mcp "$pi_session_home/mcp.json"
+}
+pi_save() {
+  [ -n "${pi_session_home:-}" ] || return 0
+  for e in "$pi_session_home"/* "$pi_session_home"/.[!.]* "$pi_session_home"/..?*; do
+    [ -e "$e" ] || [ -L "$e" ] || continue
+    [ -L "$e" ] && continue
+    name="$(basename "$e")"
+    case "$name" in auth.json|mcp.json) continue ;; esac
+    rm -rf "${pi_persist:?}/$name" && mv "$e" "$pi_persist/$name"
+  done
+  rm -rf "$pi_session_home"
+}
+run_pi() {
+  got=""
+  pi_pid=""
+  trap 'forward TERM' TERM
+  trap 'forward HUP' HUP
+  trap 'forward INT' INT
+  exec 3<&0
+  pi "$@" <&3 3<&- &
+  pi_pid=$!
+  exec 3<&-
+  [ -n "$got" ] && kill -s "$got" "$pi_pid" 2>/dev/null
+  wait "$pi_pid"
+  rc=$?
+  while [ -n "$got" ]; do
+    got=""
+    wait "$pi_pid"
+    status=$?
+    [ "$status" = 127 ] || rc=$status
+  done
+  trap '' TERM HUP INT
+  pi_save
+  exit "$rc"
+}
+write_pi_mcp() {
+  target="$1"
+  command -v python3 >/dev/null 2>&1 || return 0
+  PI_MCP_TARGET="$target" VSH_MCP_BRIDGE="$varda_bridge" python3 - <<'PYEOF'
+import json, os
+servers = {}
+url, token = os.environ.get("GCP_BROKER_URL"), os.environ.get("GCP_BROKER_TOKEN")
+if url and token:
+    servers["gcp"] = {"url": url, "headers": {"Authorization": "Bearer ${GCP_BROKER_TOKEN}"},
+                      "description": "Host-side git, GitHub and cloud tools"}
+if os.environ.get("VARDA_MCP_SOCKET") or os.environ.get("VARDA_MCP_PORT") or os.environ.get("VARDA_MCP_ADDR"):
+    env = {k: os.environ[k] for k in ("VARDA_MCP_SOCKET", "VARDA_MCP_ADDR", "VARDA_MCP_PORT", "VARDA_MCP_HOST") if os.environ.get(k)}
+    servers["varda"] = {"command": "python3", "args": [os.environ["VSH_MCP_BRIDGE"]], "env": env,
+                        "description": "Varda task board and orchestration tools"}
+with open(os.environ["PI_MCP_TARGET"], "w", encoding="utf-8") as fh:
+    json.dump({"mcpServers": servers}, fh, indent=2)
+    fh.write("\n")
+PYEOF
+}
 if [ "$agent" = codex ]; then
   codex_home
 fi
+if [ "$agent" = pi ]; then
+  pi_home
+fi
 codex_auth_b64=""
+pi_auth_b64=""
 if [ "$batch" = --batch ]; then  # varda non-interactive run: the prompt arrives on stdin
   case "$agent" in
     codex) run_codex exec --cd "$project" --sandbox danger-full-access --skip-git-repo-check - ;;
+    pi)    run_pi -p ;;
     *)     exec claude -p --permission-mode bypassPermissions ;;
   esac
 fi
 prompt=""
 [ -n "${VARDA_PROMPT_FILE:-}" ] && [ -f "$VARDA_PROMPT_FILE" ] && prompt="$(cat "$VARDA_PROMPT_FILE")"
-# The session ends with the agent: quitting claude/codex closes the box (--agent sh for a shell).
+# The session ends with the agent: quitting claude/codex/pi closes the box (--agent sh for a shell).
 [ "$agent" = sh ] && exec sh
 if [ -n "${VSH_CONTINUE:-}" ]; then
   # Continue only when there is a conversation to continue; otherwise start the task afresh.
@@ -247,6 +359,10 @@ if [ -n "${VSH_CONTINUE:-}" ]; then
     codex) if [ -n "$(ls -A "$CODEX_HOME/sessions" 2>/dev/null)" ]; then
              echo "vsh: continuing the last codex conversation" >&2
              run_codex resume --last --dangerously-bypass-approvals-and-sandbox -C "$project"
+           fi ;;
+    pi)    if [ -n "$(ls -A "$PI_CODING_AGENT_DIR/sessions" 2>/dev/null)" ]; then
+             echo "vsh: continuing the last pi conversation" >&2
+             run_pi --continue
            fi ;;
     *)     if ls "$CLAUDE_CONFIG_DIR/projects/$slug"/*.jsonl >/dev/null 2>&1; then
              echo "vsh: continuing the last conversation in $project" >&2
@@ -257,5 +373,6 @@ if [ -n "${VSH_CONTINUE:-}" ]; then
 fi
 case "$agent" in
   codex) run_codex --no-daemon --dangerously-bypass-approvals-and-sandbox -C "$project" ${prompt:+"$prompt"} ;;
+  pi)    run_pi ${prompt:+"$prompt"} ;;
   *)     exec claude ${prompt:+"$prompt"} --permission-mode bypassPermissions ;;
 esac

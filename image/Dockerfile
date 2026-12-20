@@ -1,4 +1,4 @@
-# The vsh box: claude + codex, git + gh, python via uv. No gcloud or terraform: in the
+# The vsh box: claude + codex + pi, git + gh, python via uv. No gcloud or terraform: in the
 # infra box Google Cloud goes through gcp-broker on the host.
 #   vsh image   (docker build + docker save | msb image load)
 FROM node:22-bookworm
@@ -14,6 +14,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 RUN curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh
 
-RUN npm install -g @anthropic-ai/claude-code @openai/codex && npm cache clean --force
+RUN npm install -g @anthropic-ai/claude-code @openai/codex @earendil-works/pi-coding-agent && npm cache clean --force
 
 WORKDIR /root

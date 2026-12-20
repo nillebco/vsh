@@ -172,6 +172,6 @@ $ErrorActionPreference = "Continue"
 & $Vsh doctor
 & varda doctor
 Write-Host ""
-Write-Host "Done. In a new window: cd <a repo>; $Name ""<task>""   ($Name dev / $Name infra, --agent codex)"
+Write-Host "Done. In a new window: cd <a repo>; $Name ""<task>""   ($Name dev / $Name infra / $Name office, -a claude|codex|pi|sh)"
 if (-not $Email -and -not (Test-Path "$Repo\tenants")) { Write-Host "For Google Cloud (infra box): $Name setup you@company.com" }
 Write-Host "Rerun .\install.ps1 after pulling this repo."
