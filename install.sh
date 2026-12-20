@@ -65,6 +65,7 @@ cat <<EOF
 
 Next:
   $NAME image                          # once: build the box image, load it into msb
-  $NAME setup you@company.com          # per Google identity: login, tenant, varda fragment
-  $NAME dev "task"  /  $NAME infra "task"
+  $NAME bootstrap                      # first run: default harness, box mode, broker policy, cloud tenant
+  $NAME setup you@company.com          # or directly: per cloud identity (Google or Microsoft/Azure)
+  $NAME dev "task"  /  $NAME infra "task"  /  $NAME office "task"
 EOF

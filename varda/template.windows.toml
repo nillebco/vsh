@@ -67,6 +67,10 @@ args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass"
 # follow a task from one box to the other.
 CLAUDE_CONFIG_DIR = '@AGENT_HOMES@\claude-home'
 CODEX_HOME = '@AGENT_HOMES@\codex-home'
+PI_CODING_AGENT_DIR = '@AGENT_HOMES@\pi-home'
+PI_OFFLINE = "1"
+PI_SKIP_VERSION_CHECK = "1"
+PI_TELEMETRY = "0"
 IS_SANDBOX = "1"
 # The profile's extra mounts (knowledge bases, vaults...), listed in the agent's instructions.
 VSH_MOUNTS = @EXTRA_MOUNTS@
@@ -99,4 +103,7 @@ env = "VSH_ENV_B64"
 [[agents.@NAME@.credentials]]
 from_env = "CODEX_AUTH_B64"
 env = "CODEX_AUTH_B64"
+[[agents.@NAME@.credentials]]
+from_env = "PI_AUTH_B64"
+env = "PI_AUTH_B64"
 @SECRET_CREDENTIALS@

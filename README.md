@@ -28,23 +28,31 @@ varda with the credential injector (main after 0.7.1) and fnox on the host.
 ```sh
 git clone https://github.com/nillebco/vsh && cd vsh
 ./install.sh              # copies itself to ~/.local/share/vsh, installs gcp-broker
-vsh image                # builds the box image (claude, codex, gh, uv) and loads it into msb
-vsh setup you@company.com
+vsh image                # builds the box image (claude, codex, pi, gh, uv) and loads it into msb
+vsh                      # first start asks the bootstrap questions
 ```
 
-`vsh setup EMAIL` signs that account in **in its own gcloud config dir**
-(`~/.config/gcloud-<tenant>`; your usual gcloud setup is untouched). The tenant is named after
-the email's domain (`you@acme.com` → `acme`). Setup then lists the projects the account sees
-(narrow them with `--projects a,b`), writes the gcp-broker tenant and renders the varda
-block in `~/.varda/config.toml` (varda only lets the central config give agents
-credentials, so it is written there between markers, not included). Run it once per identity; several tenants stay
-signed in side by side.
+On first start `vsh` asks for the default **harness** (`claude`, `codex`, `pi` or `sh`), the
+default **box mode** (`dev`, `infra` or `office`), the **broker policy** posture (`read-only`
+or `repo`: honor each repo's approved `broker.yaml`) and whether to configure a **cloud tenant**
+now (Google Cloud or Microsoft/Azure). The answers are stored in
+`~/.config/vsh/state.json`; change them later with `vsh bootstrap`. Switching the harness for a
+session also makes it the new default: `vsh -a pi office "task"`.
+
+`vsh setup EMAIL` signs that account in **in its own cloud CLI config dir** (`gcloud-<tenant>`
+or `az-<tenant>`; your usual gcloud/az setup is untouched). Use `--provider azure` (aliases:
+`microsoft`, `az`) for a Microsoft/Azure tenant, with `--projects` as subscription ids. The
+tenant is named after the email's domain (`you@acme.com` → `acme`). Setup then lists the
+projects/subscriptions the account sees, writes the tenant file under
+`~/.config/gcp-broker/tenants/` and renders the varda block in `~/.varda/config.toml` (varda
+only lets the central config give agents credentials, so it is written there between markers,
+not included). Run it once per identity; several tenants stay signed in side by side.
 
 ## Use
 
 ```sh
 cd ~/src/my-service
-vsh dev "add retries"                 # claude in the dev box (--agent codex|sh)
+vsh dev "add retries"                 # default harness in the dev box (-a claude|codex|pi|sh)
 vsh infra "why is prod 500ing"        # default tenant; remembered per repo
 vsh infra --tenant globex "deploy"    # another identity
 vsh dev --egress api.example.com "…"  # extra hosts for this session
@@ -69,7 +77,13 @@ gcp-broker policy approve --repo .     # shows the diff to the approved copy, as
 ```
 
 Read tools are on by default. Write tools are off unless the policy enables them, and each one is
-limited to an `allow_list` of services, jobs, images or Terraform directories.
+limited to an `allow_list` of services, jobs, images or Terraform directories. The bootstrap's
+`read-only` broker posture ignores repo policies and keeps every write tool off; `repo` honors
+each repo's approved `broker.yaml`.
+
+The box also receives varda's own per-session MCP tools (task board and orchestration) through
+`varda-mcp-bridge.py` whenever the route's orchestration broker is enabled; `vsh` enables it on
+the matching route automatically.
 
 ## Windows
 
@@ -172,16 +186,16 @@ path to the API's host through the injector.
 
 - msb's `host` egress rule has no port: both boxes can reach every service on the host's
   loopback, not only the broker (which requires its bearer token).
-- Agent homes (`~/.local/state/<NAME>/claude-home`, `codex-home`) persist and are shared by
-  both boxes, so a task keeps its conversation when it moves. The dev box can therefore leave
-  settings there that the infra box's agent reads, just as both share the repo itself.
-- The codex login (`~/.codex/auth.json` on the host: a ChatGPT access and refresh token) is not
-  kept in that shared home. Each session stages it in a per-session `CODEX_HOME` in the box's RAM
-  (`/dev/shm`) whose other entries link to `codex-home`, so conversations and history persist
-  while the token goes away with the box. A token codex refreshes in the box is not copied back:
-  the next session stages the host's copy again (if the provider has rotated the refresh token,
-  run `codex login` on the host). On Windows the box stages it in `codex-home` for the session
-  and `vsh` deletes it when the session ends.
+- Agent homes (`~/.local/state/<NAME>/claude-home`, `codex-home`, `pi-home`) persist and are
+  shared by both boxes, so a task keeps its conversation when it moves. The dev box can therefore
+  leave settings there that the infra box's agent reads, just as both share the repo itself.
+- The codex login (`~/.codex/auth.json` on the host: a ChatGPT access and refresh token) and the
+  pi login (`~/.pi/agent/auth.json`) are not kept in those shared homes. Each session stages them
+  in a per-session home in the box's RAM (`/dev/shm`) whose other entries link to the persistent
+  home, so conversations and history persist while the token goes away with the box. A token
+  refreshed in the box is not copied back: the next session stages the host's copy again (if the
+  provider rotated the refresh token, run `codex login` / `pi auth login` on the host). On Windows
+  the box stages them for the session and `vsh` deletes them when the session ends.
 
 ## License
 

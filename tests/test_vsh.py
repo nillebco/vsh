@@ -104,7 +104,8 @@ class VshTest(unittest.TestCase):
         self.saved_env = dict(os.environ)
         os.environ.update(HOME=str(self.home), VARDA_CONFIG=str(self.varda_config), VSH_TEST_LOG=str(self.log),
                           PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}")
-        for key in ("VSH_SECRETS", "VSH_PASS_SESSION_DIR", "VSH_ENV_FILE", "VARDA_HOME", "VSH_EGRESS"):
+        for key in ("VSH_SECRETS", "VSH_PASS_SESSION_DIR", "VSH_ENV_FILE", "VARDA_HOME", "VSH_EGRESS",
+                    "VSH_AGENT", "VSH_MODE", "AZURE_CONFIG_DIR"):
             os.environ.pop(key, None)
 
     def tearDown(self) -> None:
@@ -428,6 +429,81 @@ class VshTest(unittest.TestCase):
         self.run_session("dev", "12")
         self.assertIn("secrets:\n- FIELDPULSE\n", state.read_text())
         self.assertIn("secrets:\n- FIELDPULSE\n", definition.read_text())
+
+    # ------------------------------------------------------------ bootstrap / harness / cloud
+
+    def test_bootstrap_interactive_saves_agent_mode_policy(self) -> None:
+        import builtins
+        from unittest import mock
+        vsh = self.load()
+        answers = iter(["pi", "office", "read-only", "n"])
+        with mock.patch.object(builtins, "input", side_effect=lambda _: next(answers)):
+            state = vsh.bootstrap(force=True, interactive=True)
+        self.assertEqual(state["default_agent"], "pi")
+        self.assertEqual(state["default_mode"], "office")
+        self.assertEqual(state["broker_policy"], "read-only")
+        self.assertEqual(vsh.read_state()["bootstrap_version"], 1)
+        self.assertIn("default_agent", json.loads((self.home / ".config" / "vsh" / "state.json").read_text()))
+
+    def test_bootstrap_noninteractive_keeps_safe_defaults(self) -> None:
+        vsh = self.load()
+        state = vsh.bootstrap(interactive=False)
+        self.assertEqual(state["default_agent"], "claude")
+        self.assertEqual(state["default_mode"], "dev")
+        self.assertEqual(state["broker_policy"], "repo")
+
+    def test_default_agent_from_state_is_passed_to_the_box(self) -> None:
+        vsh = self.load()
+        state = vsh.read_state()
+        state["default_agent"] = "pi"
+        vsh.write_state(state)
+        self.run_session("dev")
+        self.assertEqual(os.environ["VSH_AGENT"], "pi")
+
+    def test_cli_agent_before_mode_switches_the_default(self) -> None:
+        from unittest import mock
+        vsh = self.load()
+        state = vsh.read_state()
+        state["bootstrap_version"] = 1
+        vsh.write_state(state)
+        seen = []
+        with mock.patch.object(vsh, "session", side_effect=lambda *a: seen.append(a) or 0):
+            self.assertEqual(vsh.main(["-a", "claude", "office", "my task"]), 0)
+        self.assertEqual(seen[0][0], "office")
+        self.assertEqual(seen[0][2], "my task")
+        self.assertEqual(os.environ["VSH_AGENT"], "claude")
+        self.assertEqual(vsh.read_state()["default_agent"], "claude")
+
+    def test_azure_setup_writes_a_microsoft_tenant(self) -> None:
+        az = self.bin / "az"
+        az.write_text("""#!/bin/sh
+log="$VSH_TEST_LOG"
+echo "AZ $* AZURE_CONFIG_DIR=${AZURE_CONFIG_DIR:-}" >> "$log"
+case "$1 $2" in
+  "account show") echo "me@contoso.com"; exit 0 ;;
+  "account list") printf 'sub-1\nsub-2\n'; exit 0 ;;
+  "account get-access-token") echo "tok"; exit 0 ;;
+esac
+exit 0
+""")
+        az.chmod(0o755)
+        vsh = self.load()
+        vsh.setup("me@contoso.com", "contoso", [], ["eastus"], True, "azure")
+        tenant = self.home / ".config" / "gcp-broker" / "tenants" / "contoso.yaml"
+        text = tenant.read_text()
+        self.assertIn("provider: azure", text)
+        self.assertIn("subscriptions: [sub-1, sub-2]", text)
+        self.assertIn(f"config_dir: {self.home / '.config' / 'az-contoso'}", text)
+        self.assertTrue(vsh.tenant_status("contoso"))
+        self.assertEqual(vsh.tenant_provider("contoso"), "azure")
+        self.assertEqual(vsh.read_state()["default_tenant"], "contoso")
+        self.assertIn("AZ account list", self.log.read_text())
+
+    def test_allow_route_enables_varda_mcp_tools(self) -> None:
+        vsh = self.load()
+        vsh.allow_route(self.repo)
+        conf = tomllib.loads(self.varda_config.read_text())
+        self.assertEqual(conf["routes"][0]["orchestration"]["enabled"], True)
 
     # ------------------------------------------------------------ import claude
 
